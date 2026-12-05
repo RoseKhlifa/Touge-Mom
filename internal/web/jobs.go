@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"educoder-cli/internal/answer"
@@ -28,10 +29,57 @@ type JobRuntime struct {
 	manager          *jobs.Manager
 	bank             *questionbank.Store
 	run              func(context.Context, EducoderClient, string, jobs.Request, func(jobs.Event)) (jobs.Outcome, error)
-	modelConfigured  bool
 	modelConcurrency int
-	balance          *modelBalance
+	modelTimeout     time.Duration
 	collect          func(context.Context, EducoderClient, string, func(jobs.Event)) (jobs.Outcome, error)
+	// model is replaced as a whole when the desktop client's student changes
+	// their key (SetModel). A job keeps the service it started with.
+	model atomic.Pointer[runtimeModel]
+}
+
+type runtimeModel struct {
+	service    *taskservice.Service
+	configured bool
+	balance    *modelBalance
+}
+
+// ModelConfigured reports whether a model key is set.
+func (r *JobRuntime) ModelConfigured() bool {
+	m := r.model.Load()
+	return m != nil && m.configured
+}
+
+func (r *JobRuntime) modelBalance() *modelBalance {
+	if m := r.model.Load(); m != nil {
+		return m.balance
+	}
+	return nil
+}
+
+// SetModel switches the model for jobs started from now on; an empty key
+// removes it. Jobs already running finish with the model they started with.
+func (r *JobRuntime) SetModel(key, baseURL string) error {
+	current := r.model.Load()
+	if current == nil {
+		return errors.New("job runtime is not initialized")
+	}
+	next, err := newRuntimeModel(current.service, key, baseURL, r.modelTimeout)
+	if err != nil {
+		return err
+	}
+	r.model.Store(next)
+	return nil
+}
+
+func newRuntimeModel(base *taskservice.Service, key, baseURL string, timeout time.Duration) (*runtimeModel, error) {
+	if key == "" {
+		return &runtimeModel{service: base.WithProvider(nil)}, nil
+	}
+	deepseek, err := answer.NewDeepSeek(answer.Config{APIKey: key, BaseURL: baseURL, Timeout: timeout})
+	if err != nil {
+		return nil, errors.New("initialize model provider failed")
+	}
+	return &runtimeModel{service: base.WithProvider(deepseek), configured: true, balance: newModelBalance(deepseek.ReadBalance)}, nil
 }
 
 func loadJobConfig(cfg *Config) error {
@@ -151,23 +199,19 @@ func NewJobRuntime(cfg Config) (*JobRuntime, error) {
 	if err != nil {
 		return nil, errors.New("open question bank failed")
 	}
-	var provider taskservice.Provider
-	var balance *modelBalance
-	if key != "" {
-		deepseek, err := answer.NewDeepSeek(answer.Config{APIKey: key, BaseURL: cfg.ModelBaseURL, Timeout: cfg.ModelTimeout})
-		if err != nil {
-			bank.Close()
-			return nil, errors.New("initialize model provider failed")
-		}
-		provider, balance = deepseek, newModelBalance(deepseek.ReadBalance)
+	base := taskservice.New(bank, nil, taskservice.Config{ModelConcurrency: cfg.ModelConcurrency, Timeout: cfg.JobTimeout, DisableLegacyIndependentReview: true, HomeworkParallelism: cfg.HomeworkParallelism, EnableProFreshSolve: cfg.ProFreshSolve})
+	model, err := newRuntimeModel(base, key, cfg.ModelBaseURL, cfg.ModelTimeout)
+	if err != nil {
+		bank.Close()
+		return nil, err
 	}
 	manager, err := jobs.Open(context.Background(), jobs.Config{Path: filepath.Join(cfg.DataDir, "jobs.sqlite"), Workers: cfg.JobWorkers, QueueSize: cfg.JobQueueSize, PerOwnerPending: cfg.JobPerOwner, PerOwnerRunning: cfg.JobPerOwnerRunning, Timeout: cfg.JobTimeout, CollectionWorkers: cfg.CollectionWorkers})
 	if err != nil {
 		bank.Close()
 		return nil, err
 	}
-	service := taskservice.New(bank, provider, taskservice.Config{ModelConcurrency: cfg.ModelConcurrency, Timeout: cfg.JobTimeout, DisableLegacyIndependentReview: true, HomeworkParallelism: cfg.HomeworkParallelism, EnableProFreshSolve: cfg.ProFreshSolve})
-	runtime := &JobRuntime{manager: manager, bank: bank, modelConfigured: key != "", modelConcurrency: cfg.ModelConcurrency, balance: balance}
+	runtime := &JobRuntime{manager: manager, bank: bank, modelConcurrency: cfg.ModelConcurrency, modelTimeout: cfg.ModelTimeout}
+	runtime.model.Store(model)
 	collector := &taskservice.Collector{Bank: bank, Limits: taskservice.DefaultCollectionLimits()}
 	runtime.collect = func(ctx context.Context, client EducoderClient, owner string, report func(jobs.Event)) (jobs.Outcome, error) {
 		// The manager reserves a dedicated collection lane. Other accounts wait
@@ -191,6 +235,7 @@ func NewJobRuntime(cfg Config) (*JobRuntime, error) {
 		if !ok {
 			return jobs.Outcome{Status: jobs.Failed, ErrorCode: "CLIENT_UNSUPPORTED", Message: "当前会话尚未支持答题执行"}, errors.New("unsupported task client")
 		}
+		service := runtime.model.Load().service
 		if req.Scope == "exercise" {
 			result, err := service.RunExercise(ctx, protocol, taskservice.ExerciseRequest{Owner: owner, Course: req.Course, ExerciseID: req.ExerciseID, Mode: solver.ModeSubmit, IdempotencyKey: req.IdempotencyKey}, func(p taskservice.Progress) {
 				e := jobs.Event{Phase: p.Phase, Kind: "exercise", Message: p.Message}
@@ -424,7 +469,7 @@ func (s *Server) handleJobs(w http.ResponseWriter, r *http.Request, requestID st
 			s.writeError(w, requestID, http.StatusBadRequest, "INVALID_REQUEST", "任务参数无效")
 			return
 		}
-		if !s.jobs.modelConfigured && req.Scope != "exercise" {
+		if jobsRequireModel && !s.jobs.ModelConfigured() && req.Scope != "exercise" {
 			s.writeError(w, requestID, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "服务暂时不可用，管理员正在处理，请稍后再试")
 			return
 		}

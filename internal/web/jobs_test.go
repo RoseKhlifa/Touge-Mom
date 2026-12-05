@@ -28,7 +28,7 @@ func jobsHTTP(t *testing.T, cfg jobs.Config, run func(context.Context, EducoderC
 		t.Fatal(err)
 	}
 	app := NewServerWithFactory(DefaultConfig(), func(string) EducoderClient { return &fakeClient{} })
-	app.AttachJobs(&JobRuntime{manager: manager, run: run, modelConfigured: true, modelConcurrency: 2})
+	app.AttachJobs(withTestModel(&JobRuntime{manager: manager, run: run, modelConcurrency: 2}, true))
 	server := httptest.NewServer(app)
 	t.Cleanup(func() {
 		server.Close()
@@ -156,12 +156,19 @@ func TestHTTPJobsValidateInputsAndModelAvailability(t *testing.T) {
 		}
 	}
 	// Consumer browsing remains available without exposing provider readiness.
-	app.jobs.modelConfigured = false
+	app.jobs.setTestModel(false, nil)
 	list := doJSON(t, client, http.MethodGet, server.URL+"/api/jobs", "")
 	if list.StatusCode != http.StatusOK || strings.Contains(list.Body, `model_configured`) || strings.Contains(list.Body, `capacity`) {
 		t.Fatal(list.Body)
 	}
 	r := doJSON(t, client, http.MethodPost, server.URL+"/api/jobs", `{"course":"C","homework_id":1,"mode":"submit"}`)
+	if !jobsRequireModel {
+		// The single-user build still runs what the question bank can answer.
+		if r.StatusCode != http.StatusAccepted {
+			t.Fatal(r.Body)
+		}
+		return
+	}
 	if r.StatusCode != http.StatusServiceUnavailable || !strings.Contains(r.Body, "SERVICE_UNAVAILABLE") || strings.Contains(r.Body, "模型") {
 		t.Fatal(r.Body)
 	}
@@ -234,7 +241,7 @@ func TestJobRuntimeCredentialAndConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if runtime.modelConfigured || runtime.manager.Stats().Workers != 16 || runtime.manager.Stats().PerOwnerRunning != 4 || runtime.modelConcurrency != 16 {
+	if runtime.ModelConfigured() || runtime.manager.Stats().Workers != 16 || runtime.manager.Stats().PerOwnerRunning != 4 || runtime.modelConcurrency != 16 {
 		t.Fatal("unexpected runtime defaults")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)

@@ -107,8 +107,16 @@ type Service struct {
 	exerciseProvider answer.ExerciseProvider
 	programming      *solver.Service
 	cfg              Config
-	targetMu         sync.Mutex
-	targets          map[string]*targetLock
+	locks            *targetLocks
+}
+
+// targetLocks serializes runs on one target (a level or an assignment).
+// Services that differ only in their model provider (WithProvider) share one
+// set, so a run started before the provider changed and one started after
+// never work on the same target at once.
+type targetLocks struct {
+	mu sync.Mutex
+	m  map[string]*targetLock
 }
 type targetLock struct {
 	sem  chan struct{}
@@ -151,24 +159,35 @@ func New(store *questionbank.Store, provider Provider, cfg Config) *Service {
 			exerciseProvider = limited
 		}
 	}
-	return &Service{store: store, provider: wrapped, exerciseProvider: exerciseProvider, programming: solver.New(store, prog, solver.Config{Timeout: cfg.Timeout, MaxModelCalls: cfg.MaxModelCalls, MaxEvaluations: cfg.MaxEvaluations, EnableProFreshSolve: cfg.EnableProFreshSolve, BudgetMicroUSD: cfg.BudgetMicroUSD, ProviderRetryWait: cfg.ProviderRetryWait}), cfg: cfg, targets: make(map[string]*targetLock)}
+	return &Service{store: store, provider: wrapped, exerciseProvider: exerciseProvider, programming: solver.New(store, prog, solver.Config{Timeout: cfg.Timeout, MaxModelCalls: cfg.MaxModelCalls, MaxEvaluations: cfg.MaxEvaluations, EnableProFreshSolve: cfg.EnableProFreshSolve, BudgetMicroUSD: cfg.BudgetMicroUSD, ProviderRetryWait: cfg.ProviderRetryWait}), cfg: cfg, locks: &targetLocks{m: make(map[string]*targetLock)}}
+}
+
+// WithProvider returns a service that uses provider (nil for none) for runs
+// started on it, with this service's bank, configuration and target locks.
+// Runs already started keep their provider. The desktop client uses it when
+// the student changes their model key.
+func (s *Service) WithProvider(provider Provider) *Service {
+	next := New(s.store, provider, s.cfg)
+	next.locks = s.locks
+	return next
 }
 func (s *Service) lock(ctx context.Context, key string) (func(), error) {
-	s.targetMu.Lock()
-	l := s.targets[key]
+	locks := s.locks
+	locks.mu.Lock()
+	l := locks.m[key]
 	if l == nil {
 		l = &targetLock{sem: make(chan struct{}, 1)}
-		s.targets[key] = l
+		locks.m[key] = l
 	}
 	l.refs++
-	s.targetMu.Unlock()
+	locks.mu.Unlock()
 	releaseRef := func() {
-		s.targetMu.Lock()
+		locks.mu.Lock()
 		l.refs--
 		if l.refs == 0 {
-			delete(s.targets, key)
+			delete(locks.m, key)
 		}
-		s.targetMu.Unlock()
+		locks.mu.Unlock()
 	}
 	select {
 	case l.sem <- struct{}{}:

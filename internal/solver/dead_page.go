@@ -68,7 +68,7 @@ func fixedRegion(content string) (string, bool) {
 // the level, not the student.
 func (s *Service) stopOnDeadPage(ctx context.Context, result *Result, state runState, created time.Time) (*Result, error) {
 	result.Status = "upstream_resource_gone"
-	result.Diagnostics = append(result.Diagnostics, "题目依赖的网页已经失效（HTTP 404），是题目固定代码或平台测试脚本在请求它，任何答案都无法通过，已停止且不再调用模型")
+	result.Diagnostics = append(result.Diagnostics, "题目依赖的网页已经失效（HTTP 404），是题目固定代码或平台测试脚本在请求它，普通答案无法通过，已停止且不再调用模型")
 	state.Result = *result
 	_ = s.persist(ctx, result.RunID, state, result.Status, created)
 	return result, nil

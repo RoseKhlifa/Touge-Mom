@@ -208,7 +208,7 @@ func (a *autoRetryScheduler) claim(id string) bool {
 // live session and access. It is safe to call repeatedly and concurrently
 // with manual retries: each launch uses the parent's retry key.
 func (s *Server) AutoRetryTick(ctx context.Context) int {
-	if s.jobs == nil || s.jobs.manager == nil || !s.jobs.modelConfigured {
+	if s.jobs == nil || s.jobs.manager == nil || jobsRequireModel && !s.jobs.ModelConfigured() {
 		return 0
 	}
 	records, err := s.jobs.manager.AdminList(ctx, 200)

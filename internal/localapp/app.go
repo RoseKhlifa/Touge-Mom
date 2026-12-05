@@ -1,0 +1,445 @@
+// Package localapp is the single-user service of the open-source desktop
+// client: the default build of internal/web, with the job system and the
+// question bank in the student's own data directory, and the model key the
+// student enters in the settings page, kept in the system keychain.
+package localapp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	buildinfo "educoder-cli"
+	"educoder-cli/internal/answer"
+	"educoder-cli/internal/web"
+)
+
+// Options configures a local service.
+type Options struct {
+	// DataDir holds the job records, question bank and settings. Empty selects
+	// DefaultDataDir.
+	DataDir string
+	// StaticDir holds the web interface.
+	StaticDir string
+	// Addr is the host:port the service is reached on. Requests naming any
+	// other host are refused, which stops DNS rebinding from a web page. Empty
+	// accepts any host (an in-process window, no network listener).
+	Addr string
+	// Secrets stores the model key. Nil selects the system keychain.
+	Secrets Secrets
+}
+
+// DefaultDataDir is TougeMom in the user's configuration directory:
+// %AppData% on Windows, ~/Library/Application Support on macOS, ~/.config on
+// Linux.
+func DefaultDataDir() (string, error) {
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "TougeMom"), nil
+}
+
+const modelKeySecret = "model-api-key"
+
+// App is one running local service.
+type App struct {
+	server  *web.Server
+	runtime *web.JobRuntime
+	secrets Secrets
+	dir     string
+	hosts   map[string]bool
+
+	mu       sync.Mutex
+	settings settings
+	modelKey string
+}
+
+// Open starts the job system in the data directory and applies the saved
+// model key.
+func Open(opts Options) (*App, error) {
+	dir := opts.DataDir
+	if dir == "" {
+		var err error
+		if dir, err = DefaultDataDir(); err != nil {
+			return nil, errors.New("找不到用户数据目录")
+		}
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, errors.New("无法创建数据目录")
+	}
+	secrets := opts.Secrets
+	if secrets == nil {
+		secrets = SystemSecrets()
+	}
+	saved, err := loadSettings(dir)
+	if err != nil {
+		return nil, err
+	}
+	key, err := secrets.Get(modelKeySecret)
+	if err != nil {
+		return nil, errors.New("读取钥匙串失败")
+	}
+	cfg := web.DefaultConfig()
+	cfg.HTTPAddr = opts.Addr
+	cfg.StaticDir = opts.StaticDir
+	cfg.DataDir = dir
+	cfg.SessionTTL = 24 * time.Hour
+	// One student on one computer: a few jobs at a time are plenty and keep
+	// the student's own Educoder account and model key within sane limits.
+	cfg.JobWorkers, cfg.JobQueueSize, cfg.JobPerOwner, cfg.JobPerOwnerRunning = 4, 64, 16, 2
+	cfg.ModelConcurrency, cfg.HomeworkParallelism, cfg.CollectionWorkers = 4, 2, 1
+	cfg.ModelBaseURL = saved.ModelBaseURL
+	cfg.TrustedProxies = []netip.Prefix{}
+	runtime, err := web.NewJobRuntime(cfg)
+	if err != nil {
+		return nil, err
+	}
+	// Only the key in the keychain counts; an environment variable does not.
+	if err := runtime.SetModel(key, saved.ModelBaseURL); err != nil {
+		_ = runtime.Close(context.Background())
+		return nil, err
+	}
+	server := web.NewServer(cfg)
+	server.AttachJobs(runtime)
+	app := &App{server: server, runtime: runtime, secrets: secrets, dir: dir, settings: saved, modelKey: key}
+	if opts.Addr != "" {
+		host, port, err := net.SplitHostPort(opts.Addr)
+		if err != nil {
+			_ = runtime.Close(context.Background())
+			return nil, errors.New("监听地址无效")
+		}
+		app.hosts = map[string]bool{net.JoinHostPort(host, port): true, net.JoinHostPort("localhost", port): true}
+	}
+	return app, nil
+}
+
+// Run performs the periodic work of the service until ctx ends: expired
+// sessions are dropped and jobs Educoder refused are retried.
+func (a *App) Run(ctx context.Context) {
+	sweep := time.NewTicker(time.Minute)
+	defer sweep.Stop()
+	retry := time.NewTicker(30 * time.Second)
+	defer retry.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-sweep.C:
+			a.server.Store().Sweep()
+		case <-retry.C:
+			tick, cancel := context.WithTimeout(ctx, 20*time.Second)
+			a.server.AutoRetryTick(tick)
+			cancel()
+		}
+	}
+}
+
+// Close stops the job system; running jobs are recorded as interrupted.
+func (a *App) Close(ctx context.Context) error { return a.runtime.Close(ctx) }
+
+func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if a.hosts != nil && !a.hosts[strings.ToLower(r.Host)] {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.URL.Path == "/api/local" || strings.HasPrefix(r.URL.Path, "/api/local/") {
+		a.handleLocal(w, r)
+		return
+	}
+	a.server.ServeHTTP(w, r)
+}
+
+func (a *App) handleLocal(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	// The page and this API share one origin; anything else is refused.
+	if origin := r.Header.Get("Origin"); origin != "" {
+		parsed, err := url.Parse(origin)
+		if err != nil || !strings.EqualFold(parsed.Host, r.Host) {
+			writeError(w, http.StatusForbidden, "ORIGIN_NOT_ALLOWED", "请求来源不匹配")
+			return
+		}
+	}
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		writeError(w, http.StatusForbidden, "ORIGIN_NOT_ALLOWED", "请求来源不匹配")
+		return
+	}
+	if r.Method == http.MethodPost && !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
+		writeError(w, http.StatusUnsupportedMediaType, "INVALID_REQUEST", "请求格式无效")
+		return
+	}
+	switch {
+	case r.URL.Path == "/api/local/settings" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, a.view())
+	case r.URL.Path == "/api/local/settings" && r.Method == http.MethodPost:
+		a.updateSettings(w, r)
+	case r.URL.Path == "/api/local/model-test" && r.Method == http.MethodPost:
+		a.testModel(w, r)
+	case r.URL.Path == "/api/local/settings" || r.URL.Path == "/api/local/model-test":
+		writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "请求方法不支持")
+	default:
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "接口不存在")
+	}
+}
+
+type settingsView struct {
+	Mode                 string    `json:"mode"`
+	Version              string    `json:"version"`
+	DataDir              string    `json:"data_dir"`
+	SecretStore          string    `json:"secret_store"`
+	Model                modelView `json:"model"`
+	UploadAnswers        bool      `json:"upload_answers"`
+	FirstRunAcknowledged bool      `json:"first_run_acknowledged"`
+}
+
+type modelView struct {
+	Configured bool   `json:"configured"`
+	KeyHint    string `json:"key_hint,omitempty"`
+	BaseURL    string `json:"base_url,omitempty"`
+}
+
+func (a *App) view() settingsView {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.viewLocked()
+}
+
+// keyHint shows only enough of a key to recognise it.
+func keyHint(key string) string {
+	if key == "" {
+		return ""
+	}
+	if len(key) <= 8 {
+		return "…"
+	}
+	return key[:3] + "…" + key[len(key)-4:]
+}
+
+type settingsUpdate struct {
+	APIKey               *string `json:"api_key"`
+	ClearAPIKey          bool    `json:"clear_api_key"`
+	ModelBaseURL         *string `json:"model_base_url"`
+	UploadAnswers        *bool   `json:"upload_answers"`
+	FirstRunAcknowledged *bool   `json:"first_run_acknowledged"`
+}
+
+func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
+	var input settingsUpdate
+	if err := decodeJSON(r, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "设置内容无效")
+		return
+	}
+	if input.APIKey != nil && input.ClearAPIKey {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "不能同时填写和清除 API key")
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	key, next := a.modelKey, a.settings
+	if input.APIKey != nil {
+		value := strings.TrimSpace(*input.APIKey)
+		if !validAPIKey(value) {
+			writeError(w, http.StatusBadRequest, "INVALID_API_KEY", "API key 格式不对：应为 8 到 512 个字符，不能有空格")
+			return
+		}
+		key = value
+	}
+	if input.ClearAPIKey {
+		key = ""
+	}
+	if input.ModelBaseURL != nil {
+		value := strings.TrimRight(strings.TrimSpace(*input.ModelBaseURL), "/")
+		if value != "" && !validBaseURL(value) {
+			writeError(w, http.StatusBadRequest, "INVALID_BASE_URL", "接口地址无效：请填 https 地址（本机服务可用 http://127.0.0.1）")
+			return
+		}
+		next.ModelBaseURL = value
+	}
+	if input.UploadAnswers != nil {
+		next.UploadAnswersOff = !*input.UploadAnswers
+	}
+	if input.FirstRunAcknowledged != nil {
+		next.FirstRunAcknowledged = next.FirstRunAcknowledged || *input.FirstRunAcknowledged
+	}
+	modelChanged := key != a.modelKey || next.ModelBaseURL != a.settings.ModelBaseURL
+	// Switch the model first: if that fails nothing is saved. If saving then
+	// fails, switch back, so the page never shows a key the service does not use.
+	if modelChanged {
+		if err := a.runtime.SetModel(key, next.ModelBaseURL); err != nil {
+			writeError(w, http.StatusInternalServerError, "MODEL_SETUP_FAILED", "模型设置未能生效")
+			return
+		}
+	}
+	revert := func() {
+		if modelChanged {
+			_ = a.runtime.SetModel(a.modelKey, a.settings.ModelBaseURL)
+		}
+	}
+	if key != a.modelKey {
+		var err error
+		if key == "" {
+			err = a.secrets.Delete(modelKeySecret)
+		} else {
+			err = a.secrets.Set(modelKeySecret, key)
+		}
+		if err != nil {
+			revert()
+			writeError(w, http.StatusInternalServerError, "SECRET_STORE_FAILED", "保存到系统钥匙串失败")
+			return
+		}
+	}
+	if next != a.settings {
+		if err := saveSettings(a.dir, next); err != nil {
+			revert()
+			writeError(w, http.StatusInternalServerError, "SETTINGS_SAVE_FAILED", "保存设置失败")
+			return
+		}
+	}
+	a.modelKey, a.settings = key, next
+	writeJSON(w, http.StatusOK, a.viewLocked())
+}
+
+func (a *App) viewLocked() settingsView {
+	return settingsView{
+		Mode: "local", Version: buildinfo.Current(), DataDir: a.dir, SecretStore: a.secrets.Kind(),
+		Model:         modelView{Configured: a.modelKey != "", KeyHint: keyHint(a.modelKey), BaseURL: a.settings.ModelBaseURL},
+		UploadAnswers: !a.settings.UploadAnswersOff, FirstRunAcknowledged: a.settings.FirstRunAcknowledged,
+	}
+}
+
+func validAPIKey(value string) bool {
+	if len(value) < 8 || len(value) > 512 {
+		return false
+	}
+	for _, r := range value {
+		if r < '!' || r > '~' {
+			return false
+		}
+	}
+	return true
+}
+
+// validBaseURL accepts an https endpoint, or plain http on this computer for
+// a locally run model.
+func validBaseURL(value string) bool {
+	u, err := url.Parse(value)
+	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Host == "" {
+		return false
+	}
+	switch u.Scheme {
+	case "https":
+		return true
+	case "http":
+		host := u.Hostname()
+		if host == "localhost" {
+			return true
+		}
+		ip, err := netip.ParseAddr(host)
+		return err == nil && ip.IsLoopback()
+	}
+	return false
+}
+
+type modelTestResult struct {
+	OK       bool            `json:"ok"`
+	Error    string          `json:"error,omitempty"`
+	Balances []balanceAmount `json:"balances,omitempty"`
+}
+
+type balanceAmount struct {
+	Currency string `json:"currency"`
+	Total    string `json:"total"`
+}
+
+// testModel checks the saved key by reading the account balance, which costs
+// nothing.
+func (a *App) testModel(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	key, base := a.modelKey, a.settings.ModelBaseURL
+	a.mu.Unlock()
+	if key == "" {
+		writeJSON(w, http.StatusOK, modelTestResult{Error: "not_configured"})
+		return
+	}
+	provider, err := answer.NewDeepSeek(answer.Config{APIKey: key, BaseURL: base, Timeout: 15 * time.Second})
+	if err != nil {
+		writeJSON(w, http.StatusOK, modelTestResult{Error: "unsupported"})
+		return
+	}
+	balance, err := provider.ReadBalance(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusOK, modelTestResult{Error: modelTestError(err)})
+		return
+	}
+	out := modelTestResult{OK: balance.IsAvailable}
+	if !balance.IsAvailable {
+		out.Error = "payment_required"
+	}
+	for _, info := range balance.BalanceInfos {
+		out.Balances = append(out.Balances, balanceAmount{Currency: info.Currency, Total: info.TotalBalance})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func modelTestError(err error) string {
+	var providerErr *answer.Error
+	if errors.As(err, &providerErr) {
+		switch {
+		case providerErr.HTTPStatus == http.StatusUnauthorized || providerErr.HTTPStatus == http.StatusForbidden:
+			return "unauthorized"
+		case providerErr.HTTPStatus == http.StatusPaymentRequired:
+			return "payment_required"
+		case providerErr.HTTPStatus == http.StatusNotFound || providerErr.Kind == "invalid_provider_response":
+			return "unsupported"
+		}
+	}
+	return "network"
+}
+
+type envelope struct {
+	Data      any       `json:"data"`
+	Error     *apiError `json:"error"`
+	RequestID string    `json:"requestId"`
+}
+
+type apiError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func writeJSON(w http.ResponseWriter, status int, data any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(envelope{Data: data})
+}
+
+func writeError(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(envelope{Error: &apiError{Code: code, Message: message}})
+}
+
+func decodeJSON(r *http.Request, dst any) error {
+	defer r.Body.Close()
+	dec := json.NewDecoder(io.LimitReader(r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if dec.More() {
+		return errors.New("expected one JSON object")
+	}
+	return nil
+}

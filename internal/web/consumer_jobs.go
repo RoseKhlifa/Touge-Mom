@@ -144,6 +144,10 @@ var consumerReasonCodes = map[string]string{
 	// Correct answers that the platform gave no points; nothing to repair.
 	"score_withheld": "score_withheld",
 
+	// The question bank had no answer and no model key is set (desktop client
+	// without an API key). Entering a key in the settings page fixes it.
+	"needs_provider": "model_key_required",
+
 	// The level fetches a web page that no longer exists; no answer passes.
 	"upstream_resource_gone": "resource_gone",
 

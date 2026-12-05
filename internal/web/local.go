@@ -34,6 +34,11 @@ func (p Principal) IsAdmin() bool { return false }
 
 type platformStore struct{}
 
+// jobsRequireModel is false in the single-user build: a student without a
+// model key still gets every level the question bank can answer; a level that
+// needs the model stops with needs_provider.
+const jobsRequireModel = false
+
 type hostedCaches struct{}
 
 func (s *Server) handleHostedAPI(http.ResponseWriter, *http.Request, string) bool { return false }

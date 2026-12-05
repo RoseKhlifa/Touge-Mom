@@ -1,0 +1,71 @@
+package localapp
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+)
+
+// settings are the student's non-secret choices, saved as settings.json in
+// the data directory. The model key is never stored here (see Secrets).
+type settings struct {
+	// ModelBaseURL overrides the model service address; empty is DeepSeek.
+	ModelBaseURL string `json:"model_base_url,omitempty"`
+	// UploadAnswersOff turns off sharing passed answers with the shared
+	// question bank, which is on by default.
+	UploadAnswersOff bool `json:"upload_answers_off,omitempty"`
+	// FirstRunAcknowledged records that the first-run notice was read.
+	FirstRunAcknowledged bool `json:"first_run_acknowledged,omitempty"`
+}
+
+const settingsFile = "settings.json"
+
+func loadSettings(dir string) (settings, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, settingsFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return settings{}, nil
+	}
+	if err != nil {
+		return settings{}, errors.New("读取设置失败")
+	}
+	var out settings
+	if err := json.Unmarshal(raw, &out); err != nil {
+		// A damaged file must not stop the client; the defaults apply and the
+		// next save replaces it.
+		return settings{}, nil
+	}
+	if out.ModelBaseURL != "" && !validBaseURL(out.ModelBaseURL) {
+		out.ModelBaseURL = ""
+	}
+	return out, nil
+}
+
+// saveSettings replaces the file atomically, readable by the user only.
+func saveSettings(dir string, value settings) error {
+	raw, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "settings-*.json")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	if _, err = tmp.Write(append(raw, '\n')); err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Chmod(name, 0o600)
+	}
+	if err == nil {
+		err = os.Rename(name, filepath.Join(dir, settingsFile))
+	}
+	if err != nil {
+		_ = os.Remove(name)
+	}
+	return err
+}

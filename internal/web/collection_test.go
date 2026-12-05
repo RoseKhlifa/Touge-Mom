@@ -16,7 +16,7 @@ func TestLoginEnqueuesReadOnlyCollectionWithoutModelAndDoesNotWait(t *testing.T)
 	started := make(chan struct{}, 2)
 	var calls atomic.Int32
 	server, app, manager := jobsHTTP(t, jobs.Config{Workers: 2, QueueSize: 8, PerOwnerPending: 4}, nil)
-	app.jobs.modelConfigured = false
+	app.jobs.setTestModel(false, nil)
 	app.jobs.collect = func(ctx context.Context, _ EducoderClient, _ string, report func(jobs.Event)) (jobs.Outcome, error) {
 		calls.Add(1)
 		report(jobs.Event{Phase: "collecting", Kind: "collection", Message: "Read-only scan"})

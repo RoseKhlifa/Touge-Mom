@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type fakeProvider struct {
@@ -268,10 +269,10 @@ func TestTargetLockCancellationAndCleanup(t *testing.T) {
 		t.Fatalf("lock e=%v", e)
 	}
 	release()
-	s.targetMu.Lock()
-	defer s.targetMu.Unlock()
-	if len(s.targets) != 0 {
-		t.Fatalf("lock entries leaked %d", len(s.targets))
+	s.locks.mu.Lock()
+	defer s.locks.mu.Unlock()
+	if len(s.locks.m) != 0 {
+		t.Fatalf("lock entries leaked %d", len(s.locks.m))
 	}
 }
 func TestObjectiveIdempotencyPreventsRepeatSubmissionAndRejectsModeChange(t *testing.T) {
@@ -292,4 +293,29 @@ func TestObjectiveIdempotencyPreventsRepeatSubmissionAndRejectsModeChange(t *tes
 	if _, e = s.Run(context.Background(), client, q, nil); e == nil {
 		t.Fatal("reused idempotency key with changed mode")
 	}
+}
+
+// A service with a new model provider must not run a target that a run on
+// the old provider is still working on.
+func TestWithProviderSharesTargetLocks(t *testing.T) {
+	old := New(bank(t), nil, Config{})
+	next := old.WithProvider(&fakeProvider{})
+	if next == old || next.provider == nil || old.provider != nil {
+		t.Fatal("WithProvider must return a new service with the new provider")
+	}
+	release, err := old.lock(context.Background(), "level")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := next.lock(waiting, "level"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the new service ran a target the old one holds: %v", err)
+	}
+	release()
+	again, err := next.lock(context.Background(), "level")
+	if err != nil {
+		t.Fatal(err)
+	}
+	again()
 }

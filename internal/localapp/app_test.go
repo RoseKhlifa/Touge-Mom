@@ -1,0 +1,202 @@
+package localapp
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const testAddr = "127.0.0.1:11455"
+
+func openTest(t *testing.T, dir string, secrets Secrets) *App {
+	t.Helper()
+	static := t.TempDir()
+	if err := os.WriteFile(filepath.Join(static, "index.html"), []byte("<!doctype html><div id=app></div>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app, err := Open(Options{DataDir: dir, StaticDir: static, Addr: testAddr, Secrets: secrets})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Close(context.Background()) })
+	return app
+}
+
+type response struct {
+	Status int
+	Data   json.RawMessage
+	Error  *apiError
+	Body   string
+}
+
+func call(t *testing.T, app *App, method, path, body string, headers map[string]string) response {
+	t.Helper()
+	req := httptest.NewRequest(method, "http://"+testAddr+path, strings.NewReader(body))
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range headers {
+		if k == "Host" {
+			req.Host = v
+			continue
+		}
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, req)
+	out := response{Status: rec.Code, Body: rec.Body.String()}
+	var env struct {
+		Data  json.RawMessage `json:"data"`
+		Error *apiError       `json:"error"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &env)
+	out.Data, out.Error = env.Data, env.Error
+	return out
+}
+
+func settingsOf(t *testing.T, r response) settingsView {
+	t.Helper()
+	if r.Status != http.StatusOK {
+		t.Fatalf("status=%d body=%s", r.Status, r.Body)
+	}
+	var v settingsView
+	if err := json.Unmarshal(r.Data, &v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestModelKeyLivesInSecretsAndSurvivesRestart(t *testing.T) {
+	dir, secrets := t.TempDir(), NewMemorySecrets()
+	app := openTest(t, dir, secrets)
+	first := settingsOf(t, call(t, app, http.MethodGet, "/api/local/settings", "", nil))
+	if first.Mode != "local" || first.Model.Configured || !first.UploadAnswers || first.FirstRunAcknowledged || first.SecretStore != "memory" || first.DataDir != dir {
+		t.Fatalf("defaults=%+v", first)
+	}
+	const key = "sk-test-0123456789abcdef"
+	saved := settingsOf(t, call(t, app, http.MethodPost, "/api/local/settings", `{"api_key":" `+key+` ","upload_answers":false,"first_run_acknowledged":true}`, nil))
+	if !saved.Model.Configured || saved.Model.KeyHint != "sk-…cdef" || saved.UploadAnswers || !saved.FirstRunAcknowledged || !app.runtime.ModelConfigured() {
+		t.Fatalf("saved=%+v configured=%v", saved, app.runtime.ModelConfigured())
+	}
+	if strings.Contains(call(t, app, http.MethodGet, "/api/local/settings", "", nil).Body, key) {
+		t.Fatal("the settings page received the whole key")
+	}
+	if value, _ := secrets.Get(modelKeySecret); value != key {
+		t.Fatalf("secret=%q", value)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, settingsFile))
+	if err != nil || strings.Contains(string(raw), key) || strings.Contains(string(raw), "0123456789") {
+		t.Fatalf("settings file holds the key or is missing: %s %v", raw, err)
+	}
+	if err := app.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	again := openTest(t, dir, secrets)
+	restored := settingsOf(t, call(t, again, http.MethodGet, "/api/local/settings", "", nil))
+	if !restored.Model.Configured || restored.UploadAnswers || !restored.FirstRunAcknowledged || !again.runtime.ModelConfigured() {
+		t.Fatalf("restored=%+v", restored)
+	}
+	cleared := settingsOf(t, call(t, again, http.MethodPost, "/api/local/settings", `{"clear_api_key":true}`, nil))
+	if cleared.Model.Configured || again.runtime.ModelConfigured() {
+		t.Fatalf("cleared=%+v", cleared)
+	}
+	if value, _ := secrets.Get(modelKeySecret); value != "" {
+		t.Fatal("the key stayed in the keychain")
+	}
+}
+
+func TestSettingsRejectBadInput(t *testing.T) {
+	app := openTest(t, t.TempDir(), NewMemorySecrets())
+	for name, body := range map[string]string{
+		"short key":          `{"api_key":"short"}`,
+		"key with space":     `{"api_key":"sk-abc def-123"}`,
+		"key and clear":      `{"api_key":"sk-0123456789","clear_api_key":true}`,
+		"plain http":         `{"model_base_url":"http://api.example.com"}`,
+		"credentials in url": `{"model_base_url":"https://user:pw@api.example.com"}`,
+		"query in url":       `{"model_base_url":"https://api.example.com/?x=1"}`,
+		"unknown field":      `{"owner":"other"}`,
+		"two objects":        `{}{}`,
+	} {
+		if r := call(t, app, http.MethodPost, "/api/local/settings", body, nil); r.Status != http.StatusBadRequest {
+			t.Errorf("%s: status=%d body=%s", name, r.Status, r.Body)
+		}
+	}
+	for _, base := range []string{"https://api.deepseek.com", "http://127.0.0.1:8000/v1", "http://localhost:11434"} {
+		r := settingsOf(t, call(t, app, http.MethodPost, "/api/local/settings", `{"model_base_url":"`+base+`/"}`, nil))
+		if r.Model.BaseURL != base {
+			t.Errorf("base=%q want %q", r.Model.BaseURL, base)
+		}
+	}
+}
+
+func TestLocalAPIRefusesOtherHostsAndOrigins(t *testing.T) {
+	app := openTest(t, t.TempDir(), NewMemorySecrets())
+	if r := call(t, app, http.MethodGet, "/api/local/settings", "", map[string]string{"Host": "rebind.example:11455"}); r.Status != http.StatusForbidden {
+		t.Fatalf("other host: %d", r.Status)
+	}
+	if r := call(t, app, http.MethodGet, "/", "", map[string]string{"Host": "rebind.example:11455"}); r.Status != http.StatusForbidden {
+		t.Fatalf("other host page: %d", r.Status)
+	}
+	if r := call(t, app, http.MethodGet, "/api/local/settings", "", map[string]string{"Host": "localhost:11455"}); r.Status != http.StatusOK {
+		t.Fatalf("localhost: %d", r.Status)
+	}
+	if r := call(t, app, http.MethodPost, "/api/local/settings", `{"upload_answers":false}`, map[string]string{"Origin": "https://evil.example"}); r.Status != http.StatusForbidden {
+		t.Fatalf("cross origin: %d", r.Status)
+	}
+	if r := call(t, app, http.MethodPost, "/api/local/settings", `{"upload_answers":false}`, map[string]string{"Sec-Fetch-Site": "cross-site"}); r.Status != http.StatusForbidden {
+		t.Fatalf("cross site: %d", r.Status)
+	}
+	if r := call(t, app, http.MethodPost, "/api/local/settings", `{"upload_answers":false}`, map[string]string{"Content-Type": "application/x-www-form-urlencoded"}); r.Status != http.StatusUnsupportedMediaType {
+		t.Fatalf("form post: %d", r.Status)
+	}
+	if r := call(t, app, http.MethodPost, "/api/local/settings", `{"upload_answers":false}`, map[string]string{"Origin": "http://" + testAddr}); r.Status != http.StatusOK {
+		t.Fatalf("same origin: %d %s", r.Status, r.Body)
+	}
+	if settingsOf(t, call(t, app, http.MethodGet, "/api/local/settings", "", nil)).UploadAnswers {
+		t.Fatal("same-origin update was not applied")
+	}
+}
+
+func TestModelTestReadsTheBalance(t *testing.T) {
+	status, body := http.StatusOK, `{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"9.50","granted_balance":"0.00","topped_up_balance":"9.50"}]}`
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/user/balance" || r.Header.Get("Authorization") != "Bearer sk-test-0123456789" {
+			http.Error(w, "unexpected", http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(status)
+		fmt.Fprint(w, body)
+	}))
+	defer provider.Close()
+	app := openTest(t, t.TempDir(), NewMemorySecrets())
+	result := func() modelTestResult {
+		r := call(t, app, http.MethodPost, "/api/local/model-test", `{}`, nil)
+		var out modelTestResult
+		if r.Status != http.StatusOK || json.Unmarshal(r.Data, &out) != nil {
+			t.Fatalf("status=%d body=%s", r.Status, r.Body)
+		}
+		return out
+	}
+	if got := result(); got.OK || got.Error != "not_configured" {
+		t.Fatalf("without key: %+v", got)
+	}
+	settingsOf(t, call(t, app, http.MethodPost, "/api/local/settings", `{"api_key":"sk-test-0123456789","model_base_url":"`+provider.URL+`"}`, nil))
+	if got := result(); !got.OK || len(got.Balances) != 1 || got.Balances[0].Total != "9.50" || got.Balances[0].Currency != "CNY" {
+		t.Fatalf("balance: %+v", got)
+	}
+	status, body = http.StatusUnauthorized, `{"error":"bad key"}`
+	if got := result(); got.OK || got.Error != "unauthorized" {
+		t.Fatalf("bad key: %+v", got)
+	}
+	status, body = http.StatusOK, `{"is_available":false,"balance_infos":[{"currency":"CNY","total_balance":"0.00","granted_balance":"0.00","topped_up_balance":"0.00"}]}`
+	if got := result(); got.OK || got.Error != "payment_required" {
+		t.Fatalf("empty balance: %+v", got)
+	}
+}

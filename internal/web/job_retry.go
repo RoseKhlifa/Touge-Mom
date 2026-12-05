@@ -76,7 +76,7 @@ func (s *Server) handleJobRetry(w http.ResponseWriter, r *http.Request, requestI
 		s.writeError(w, requestID, http.StatusConflict, "JOB_NOT_RETRYABLE", "当前任务暂不支持重新执行，请刷新进度后再试")
 		return
 	}
-	if !s.jobs.modelConfigured {
+	if jobsRequireModel && !s.jobs.ModelConfigured() {
 		s.writeError(w, requestID, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "服务暂时不可用，管理员正在处理，请稍后再试")
 		return
 	}
