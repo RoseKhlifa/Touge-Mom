@@ -1,0 +1,54 @@
+//go:build !hosted
+
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+
+	"educoder-cli/internal/educoder"
+	"educoder-cli/internal/jobs"
+)
+
+// The default build is the single-user local mode the open-source desktop
+// client runs: the signed-in Educoder account is the only user, so there are
+// no platform accounts, administrators, support tickets or service
+// statistics. The hosted web service is built from the private repository
+// with -tags hosted.
+
+// Principal stands for a platform account. The local mode has none, so a
+// session's Principal is always empty and jobs belong to the Educoder account.
+type Principal struct {
+	ID         string
+	TenantID   string
+	UpstreamID int64
+	Login      string
+	Name       string
+	Role       string
+	Status     string
+}
+
+func (p Principal) Owner() string { return "platform:" + p.ID }
+func (p Principal) IsAdmin() bool { return false }
+
+type platformStore struct{}
+
+type hostedCaches struct{}
+
+func (s *Server) handleHostedAPI(http.ResponseWriter, *http.Request, string) bool { return false }
+
+func (s *Server) platformSession(_ context.Context, _ string, session Session) (Session, sessionState) {
+	return session, sessionValid
+}
+
+func (s *Server) loginPrincipal(context.Context, http.ResponseWriter, string, *educoder.User) (Principal, bool) {
+	return Principal{}, true
+}
+
+func (s *Server) ownerCanRun(context.Context, string) bool { return true }
+
+// Course and assignment labels feed the administrator views only.
+func (s *Server) rememberCourseLabels(context.Context, []educoder.Course)                   {}
+func (s *Server) rememberHomeworkLabels(context.Context, string, []educoder.Homework)       {}
+func (s *Server) rememberResultLabels(context.Context, jobs.Request, json.RawMessage, bool) {}
