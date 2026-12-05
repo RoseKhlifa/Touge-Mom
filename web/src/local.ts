@@ -1,0 +1,74 @@
+// The desktop client's own screens: the settings page, the first-run notice
+// and the reminder to add a model key. The hosted web version never shows
+// them; it has no /api/local endpoints.
+import type { LocalSettings, ModelTestResult } from './types.js';
+import { escapeHtml as e, icon } from './ui.js';
+
+/** The client serves its page from this computer; touge.mom never does. */
+export function isLocalHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1' || host.endsWith('.localhost');
+}
+
+export interface LocalSettingsUi { saving: boolean; testing: boolean; test: ModelTestResult | null; error: string }
+
+export function modelTestText(result: ModelTestResult): string {
+  if (result.ok) {
+    const money = result.balances.map(item => `${item.total} ${item.currency === 'CNY' ? '元' : item.currency}`).join('、');
+    return money ? `连接正常，账户余额 ${money}` : '连接正常';
+  }
+  switch (result.error) {
+    case 'not_configured': return '还没有填写 API key';
+    case 'unauthorized': return 'API key 无效：请检查是否复制完整，或在模型平台重新创建一个';
+    case 'payment_required': return '账户余额不足：请到模型平台充值';
+    case 'unsupported': return '这个接口地址不支持查询余额，无法验证 key，但不影响使用';
+    default: return '连接不上模型服务：请检查网络后再试';
+  }
+}
+
+export function renderLocalSettings(s: LocalSettings, ui: LocalSettingsUi): string {
+  const model = s.model;
+  const status = model.configured
+    ? `<span class="state done">${icon('tick')}已填写 ${e(model.keyHint)}</span>`
+    : `<span class="state run">${icon('bang')}还没有填写</span>`;
+  const store = s.secretStore === 'memory'
+    ? '<p class="local-note warn" role="note">这台电脑没有可用的系统钥匙串，key 只在本次运行期间有效，关闭后需要重新填写。</p>'
+    : '<p class="subtext">key 保存在系统钥匙串里，不会发送给头歌妈妈的服务器。</p>';
+  return `<section class="page-head local-settings-head"><h1>设置</h1><p class="subtext">这些设置只保存在这台电脑上。</p></section>
+  <section class="card local-settings" aria-labelledby="local-model-title">
+    <h2 id="local-model-title">模型 API key</h2>
+    <p>题库里没有答案的关卡要调用大模型来做，费用从你自己的 key 里扣。推荐 DeepSeek：在 platform.deepseek.com 注册并充值，创建 API key 后粘贴到下面。</p>
+    <p class="subtext">当前：${status}</p>
+    ${store}
+    <div class="local-field"><input id="local-api-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-…" aria-label="API key"><button class="btn red" type="button" data-action="local-save-key" ${ui.saving ? 'disabled' : ''}>保存</button></div>
+    <div class="local-actions"><button class="btn" type="button" data-action="local-test-model" ${!model.configured || ui.testing ? 'disabled' : ''}>${ui.testing ? '正在测试…' : '测试连接'}</button>${model.configured ? `<button class="btn ghost" type="button" data-action="local-clear-key" ${ui.saving ? 'disabled' : ''}>清除 key</button>` : ''}</div>
+    ${ui.test ? `<p class="local-note ${ui.test.ok ? 'ok' : 'warn'}" role="status">${e(modelTestText(ui.test))}</p>` : ''}
+    ${ui.error ? `<p class="local-note warn" role="alert">${e(ui.error)}</p>` : ''}
+  </section>
+  <section class="card local-settings" aria-labelledby="local-share-title">
+    <h2 id="local-share-title">共享题库</h2>
+    <label class="local-check"><input type="checkbox" id="local-upload" data-action="local-upload" ${s.uploadAnswers ? 'checked' : ''} ${ui.saving ? 'disabled' : ''}><span>把我做通过的答案匿名分享到共享题库</span></label>
+    <p class="subtext">只分享答案和评测结果，不含账号、姓名和课堂信息。别的同学遇到同一题可以直接用，少花模型费用；你也会用到别人分享的答案。共享题库上线后生效。</p>
+  </section>
+  <details class="card local-settings">
+    <summary>高级：模型接口地址</summary>
+    <p class="subtext">默认使用 DeepSeek。如果用兼容 DeepSeek 接口的其他服务，在这里填它的地址；留空恢复默认。</p>
+    <div class="local-field"><input id="local-base-url" type="url" spellcheck="false" value="${e(model.baseUrl)}" placeholder="https://api.deepseek.com" aria-label="模型接口地址"><button class="btn" type="button" data-action="local-save-base-url" ${ui.saving ? 'disabled' : ''}>保存</button></div>
+  </details>
+  <section class="card local-settings"><h2>关于</h2><p class="subtext">版本 ${e(s.version)} · 数据保存在 ${e(s.dataDir)}</p></section>`;
+}
+
+export function renderFirstRun(): string {
+  return `<h2 id="modal-title">欢迎使用头歌妈妈</h2>
+  <ul class="local-first-run">
+    <li>你的头歌账号、密码和模型 API key 只保存在这台电脑上，不会发送给头歌妈妈的服务器。</li>
+    <li>题库里有答案的关卡直接完成；没有的，用你自己的 API key 调用大模型来做。</li>
+    <li>做通过的答案默认匿名分享到共享题库（只含答案和评测结果），可以在“设置”里关闭。</li>
+    <li>本项目与头歌平台没有关联，使用前请了解你所在学校和平台的规定。</li>
+  </ul>
+  <div class="dialog-actions"><button class="btn red" type="button" data-action="modal-confirm">我知道了</button></div>`;
+}
+
+export function renderKeyMissingNote(): string {
+  return `<div class="sticky-note local-key-note" role="note">${icon('bang')}<div>还没有填写模型 API key：题库里有答案的关会照常完成，其余的会停下等你填写。</div><button class="btn sm" type="button" data-nav="settings">去设置</button></div>`;
+}

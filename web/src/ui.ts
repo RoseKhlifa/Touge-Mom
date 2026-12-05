@@ -73,6 +73,7 @@ const paths: Record<string, string> = {
   user: '<circle cx="12" cy="8" r="3.6"/><path d="M5 20a7 7 0 0 1 14 0"/>',
   lock: '<rect x="4.5" y="10.5" width="15" height="9.5" rx="2.2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>',
   eye: '<path d="M2.5 12S6 6.5 12 6.5 21.5 12 21.5 12 18 17.5 12 17.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 3.5v2.3M12 18.2v2.3M3.5 12h2.3M18.2 12h2.3M6 6l1.6 1.6M16.4 16.4 18 18M6 18l1.6-1.6M16.4 7.6 18 6"/>',
   'eye-off': '<path d="M4 4.5 20 20M9.6 9.7A2.8 2.8 0 0 0 12 14.8M6.2 7.4C3.9 9 2.5 12 2.5 12S6 17.5 12 17.5c1.5 0 2.9-.35 4.1-.9M18.4 15A13 13 0 0 0 21.5 12S18 6.5 12 6.5c-.7 0-1.3.08-1.9.2"/>',
 };
 export const icon = (name: string): string =>

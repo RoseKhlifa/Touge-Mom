@@ -3,8 +3,25 @@
 帮你完成头歌（Educoder）课程作业的开源工具。它会读取你的课程和作业，优先使用已经验证过的答案；题库里没有的题，用你自己配置的大模型生成答案，然后自测、提交，并核对每一关是否拿到分数。
 
 > [!NOTE]
-> 桌面客户端（Windows、macOS）还在开发中，发布后会在本仓库的 Releases 提供安装包。
+> Windows、macOS 安装包还在制作中，发布后会在本仓库的 Releases 提供。现在可以按下面的步骤从源码运行。
 > 不想自己配置 API key 的同学，可以使用 [touge.mom](https://touge.mom) 的网页版。
+
+## 在自己电脑上运行（测试版）
+
+需要 Go 1.25+ 和 Node.js 25+。
+
+```bash
+npm ci --ignore-scripts
+npm run build
+go run ./cmd/client
+```
+
+浏览器会自动打开 http://127.0.0.1:11455/ 。用头歌账号登录后，在“设置”里填写你的模型 API key（推荐 DeepSeek），可以先点“测试连接”确认 key 有效。
+
+- 题库里有答案的关卡不需要 key 也能完成；其余的关卡要用 key 调用模型。
+- 数据保存在用户配置目录下的 `TougeMom` 文件夹（Windows 是 `%AppData%\TougeMom`）。
+- API key 保存在系统钥匙串里（Windows 凭据管理器、macOS 钥匙串）。
+- 程序只监听本机地址，并拒绝其他网站发来的请求。
 
 ## 仓库内容
 
@@ -15,6 +32,7 @@
 | `internal/questionbank` | 本地题库引擎（SQLite） |
 | `internal/taskservice`、`internal/jobs` | 整份作业、整门课程的调度和进度 |
 | `internal/web`、`web/` | 本地服务接口和界面 |
+| `internal/localapp`、`cmd/client` | 在自己电脑上运行的单用户版和本机设置 |
 | `cmd/educoder` | 命令行工具 |
 | `docs/` | 头歌各类题型的协议说明 |
 

@@ -7,7 +7,8 @@ import { renderUserGuidelines } from './guidelines.js';
 import { CourseDetailsCache, type CourseCacheEvent } from './course-cache.js';
 import { courseRecordIsHistorical, courseTerminalVersion, historicalCourseRecordIds, summarizeCourseWork, type CourseWorkEvidence } from './course-status.js';
 import { renderTickets, renderTicketDetail, type TicketState } from './tickets.js';
-import type { AdminJob, AdminJobAction, AnswerJob, Course, Exercise, Homework, User, QuestionBankSummary, DailyServiceSummary, SupportTicketDetail, TicketCategory, TicketStatus } from './types.js';
+import { isLocalHost, renderFirstRun, renderKeyMissingNote, renderLocalSettings, type LocalSettingsUi } from './local.js';
+import type { AdminJob, AdminJobAction, AnswerJob, Course, Exercise, Homework, LocalSettings, LocalSettingsUpdate, User, QuestionBankSummary, DailyServiceSummary, SupportTicketDetail, TicketCategory, TicketStatus } from './types.js';
 
 const root = document.querySelector<HTMLDivElement>('#app');
 if (!root) throw new Error('Missing application root');
@@ -23,7 +24,12 @@ const api = new BrowserApi('', {
     render();
   },
 });
-type Page = 'courses' | 'progress' | 'support' | 'admin-support' | `admin-${AdminPage}`;
+type Page = 'courses' | 'progress' | 'support' | 'settings' | 'admin-support' | `admin-${AdminPage}`;
+// Desktop client only (local.ts): the page is served from this computer and
+// the settings live here. The hosted web version leaves these empty.
+const localCandidate = isLocalHost(window.location?.hostname ?? '');
+let localSettings: LocalSettings | null = null;
+const localUi: LocalSettingsUi = { saving: false, testing: false, test: null, error: '' };
 interface TicketScreen extends TicketState { revision: number; detailRevision: number; detailError: string; detailLoading: boolean }
 const emptyTickets = (): TicketScreen => ({ items: [], loading: false, error: '', filter: 'all', nextCursor: '', submitting: false, detail: null, revision: 0, detailRevision: 0, detailError: '', detailLoading: false });
 let userTickets = emptyTickets(), adminTickets = emptyTickets();
@@ -412,12 +418,14 @@ function renderShell(): string {
   const openTickets = userTickets.items.filter(ticket => ticket.status !== 'closed' && ticket.status !== 'resolved').length;
   const adminOpen = adminTickets.items.filter(ticket => ticket.status === 'open' || ticket.status === 'processing').length;
   const pendingWork = pendingHomeworkTotal();
-  const consumerNav = `${navItem('courses', '我的课程', 'book')}${navItem('progress', '完成进度', 'tasks', active + followUp)}${navItem('support', '问题反馈', 'chat', openTickets)}`;
+  const thirdNav = localSettings ? navItem('settings', '设置', 'gear') : navItem('support', '问题反馈', 'chat', openTickets);
+  const consumerNav = `${navItem('courses', '我的课程', 'book')}${navItem('progress', '完成进度', 'tasks', active + followUp)}${thirdNav}`;
   const adminNav = `${sideItem('admin-overview', '服务概览', 'home')}${sideItem('admin-users', '用户管理', 'users')}${sideItem('admin-operations', '任务运营', 'tasks')}${sideItem('admin-support', '反馈工单', 'chat', adminOpen)}${sideItem('admin-audit', '操作审计', 'doc')}`;
   const page = state.page === 'admin-support' ? renderTickets(adminTickets, true)
     : admin ? renderAdmin(state.page.replace('admin-', '') as AdminPage, state.admin, adminJobActions)
       : state.page === 'support' ? renderTickets(userTickets, false)
-        : state.page === 'courses' ? renderCourses() : renderProgress();
+        : state.page === 'settings' && localSettings ? renderLocalSettings(localSettings, localUi)
+          : state.page === 'courses' ? renderCourses() : renderProgress();
   if (admin) {
     return `<div id="view-app" class="app-shell admin-app"><div class="shell">
       <aside class="admin-side" aria-label="管理员导航" data-scroll="admin-rail">
@@ -436,7 +444,7 @@ function renderShell(): string {
   }
   return `<div id="view-app" class="app-shell consumer-app">
     <header class="topbar">
-      <button class="brand" type="button" data-nav="courses" aria-label="头歌妈妈首页">${brandLogo()}<span class="brand-name">头歌妈妈</span><span class="brand-domain">touge.mom</span></button>
+      <button class="brand" type="button" data-nav="courses" aria-label="头歌妈妈首页">${brandLogo()}<span class="brand-name">头歌妈妈</span><span class="brand-domain">${localSettings ? '本机版' : 'touge.mom'}</span></button>
       <nav class="nav" aria-label="主导航">${consumerNav}</nav>
       <div class="top-end">
         ${isAdmin() ? `<button class="btn ghost sm admin-link" data-nav="admin-overview">${icon('grid')}管理后台</button>` : ''}
@@ -445,7 +453,7 @@ function renderShell(): string {
       </div>
     </header>
     <div class="shell" data-page="${e(state.page)}">
-      <main class="main"><div class="main-in">${state.notice ? `<div class="sticky-note" role="status"><div>${e(state.notice)}</div></div>` : ''}${page}${pageFooter()}</div></main>
+      <main class="main"><div class="main-in">${state.notice ? `<div class="sticky-note" role="status"><div>${e(state.notice)}</div></div>` : ''}${localSettings && !localSettings.model.configured && state.page !== 'settings' ? renderKeyMissingNote() : ''}${page}${pageFooter()}</div></main>
       <aside class="side" aria-label="概况">
         <section class="card note side-overview">
           <h3>当前概况</h3>
@@ -457,11 +465,11 @@ function renderShell(): string {
             ${statRow('completed', '已完成任务', String(completed))}
           </dl>
         </section>
-        <div class="side-notes">${renderTodaySummary()}${renderQuestionBank()}</div>
+        <div class="side-notes">${localCandidate ? '' : renderTodaySummary()}${renderQuestionBank()}</div>
         <div class="side-foot">独立服务，成绩以头歌为准，不承诺成绩或完成时限。<br><button class="link" type="button" data-action="user-guidelines" data-guidelines-source="sidebar">用户准则与数据说明</button> · ${questionBankCredit()}</div>
       </aside>
     </div>
-    <nav class="bottom-nav" aria-label="主导航">${tabItem('courses', '我的课程', 'book')}${tabItem('progress', '完成进度', 'tasks', active + followUp)}${tabItem('support', '问题反馈', 'chat', openTickets)}${isAdmin() ? tabItem('admin-overview', '管理后台', 'grid') : ''}</nav>
+    <nav class="bottom-nav" aria-label="主导航">${tabItem('courses', '我的课程', 'book')}${tabItem('progress', '完成进度', 'tasks', active + followUp)}${localSettings ? tabItem('settings', '设置', 'gear') : tabItem('support', '问题反馈', 'chat', openTickets)}${isAdmin() ? tabItem('admin-overview', '管理后台', 'grid') : ''}</nav>
     ${renderSelectionBar()}
   </div>`;
 }
@@ -992,6 +1000,7 @@ function render(): void {
     password: document.querySelector<HTMLInputElement>('#password')?.value ?? '',
     code: document.querySelector<HTMLInputElement>('#sms-code')?.value ?? '',
   } : null;
+  const localDraft = state.user && state.page === 'settings' ? captureLocalDraft() : null;
   const createDraft = state.user ? captureTicketForm('#ticket-create-form') : null;
   const replyDraft = state.user ? captureTicketForm('#ticket-reply-form') : null;
   if (createDraft) ticketFormDrafts.set('create:user', createDraft);
@@ -1028,6 +1037,7 @@ function render(): void {
     if (password) password.value = draft.password;
     if (code) code.value = draft.code;
   }
+  restoreLocalDraft(localDraft);
   restoreTicketForm(ticketFormDrafts.get('create:user') ?? null);
   const replyForm = document.querySelector<HTMLFormElement>('#ticket-reply-form');
   const replyScope = document.querySelector<HTMLElement>('[data-ticket-scope]')?.dataset.ticketScope ?? '';
@@ -1202,6 +1212,7 @@ async function loadQuestionBank(force = false): Promise<void> {
   bankLoadedAt = Date.now(); state.bankLoading = false; if (!state.modal) render();
 }
 async function loadTodaySummary(): Promise<void> {
+  if (localCandidate) return;
   const date = serviceDate();
   if (!state.user || state.todayLoading || todayLoadedDate === date && todayLoadedAt > 0 && Date.now() - todayLoadedAt < 60000) return;
   const session = generation; const revision = ++todayRevision;
@@ -1888,7 +1899,8 @@ async function loadAdmin(background = false): Promise<void> {
   if (session === generation) scheduleAdmin();
 }
 function navigate(page: string): void {
-  if (!['courses', 'progress', 'support', 'admin-overview', 'admin-users', 'admin-operations', 'admin-audit', 'admin-support'].includes(page)) return;
+  if (!['courses', 'progress', 'support', 'settings', 'admin-overview', 'admin-users', 'admin-operations', 'admin-audit', 'admin-support'].includes(page)) return;
+  if (page === 'settings' && !localSettings) return;
   if (page.startsWith('admin-') && !isAdmin()) return;
   if (state.modal) closeModal();
   state.page = page as Page; state.notice = ''; render();
@@ -2074,6 +2086,15 @@ function bindEvents(): void {
       case 'close-modal': closeModal(); break;
       case 'modal-confirm': { const action = state.modalAction; state.modalAction = null; if (action) void action(); break; }
       case 'asset-update-refresh': reloadForAssetUpdate(); break;
+      case 'local-save-key': {
+        const value = document.querySelector<HTMLInputElement>('#local-api-key')?.value.trim() ?? '';
+        if (!value) { localUi.error = '请先粘贴 API key'; render(); break; }
+        void saveLocal({ api_key: value }); break;
+      }
+      case 'local-clear-key': void saveLocal({ clear_api_key: true }); break;
+      case 'local-save-base-url': void saveLocal({ model_base_url: document.querySelector<HTMLInputElement>('#local-base-url')?.value.trim() ?? '' }); break;
+      case 'local-upload': if (button instanceof HTMLInputElement) void saveLocal({ upload_answers: button.checked }); break;
+      case 'local-test-model': void testLocalModel(); break;
     }
   }));
   document.querySelector<HTMLImageElement>('[data-avatar]')?.addEventListener('error', () => { if (state.user) { state.user.avatarUrl = undefined; render(); } });
@@ -2101,4 +2122,45 @@ async function restore(): Promise<void> {
   try { const user = await api.me(); if (session !== generation) return; state.user = user; render(); void loadJobs(); void loadCourses(); void loadQuestionBank(); void loadTodaySummary(); }
   catch { /* Keep the existing login form intact, including fields currently being entered. */ }
 }
-render(); void restore();
+render(); void loadLocal(); void restore();
+async function loadLocal(): Promise<void> {
+  if (!localCandidate) return;
+  try { localSettings = await api.localSettings(); } catch { return; }
+  render();
+  if (!localSettings.firstRunAcknowledged && !state.modal) showModal(renderFirstRun(), async () => { closeModal(); await saveLocal({ first_run_acknowledged: true }); });
+}
+async function saveLocal(update: LocalSettingsUpdate): Promise<void> {
+  if (localUi.saving) return;
+  localUi.saving = true; localUi.error = '';
+  if (update.api_key !== undefined || update.clear_api_key || update.model_base_url !== undefined) localUi.test = null;
+  render();
+  try {
+    localSettings = await api.updateLocalSettings(update);
+    // A saved key never stays in the page: empty the field before the next paint.
+    const key = document.querySelector<HTMLInputElement>('#local-api-key');
+    if (update.api_key !== undefined && key) key.value = '';
+    const base = document.querySelector<HTMLInputElement>('#local-base-url');
+    if (update.model_base_url !== undefined && base) base.value = localSettings.model.baseUrl;
+  } catch (error) {
+    localUi.error = error instanceof ApiRequestError ? error.message : '保存失败，请稍后重试';
+  } finally {
+    localUi.saving = false; render();
+  }
+}
+async function testLocalModel(): Promise<void> {
+  if (localUi.testing) return;
+  localUi.testing = true; localUi.test = null; localUi.error = ''; render();
+  try { localUi.test = await api.testLocalModel(); }
+  catch { localUi.test = { ok: false, error: 'network', balances: [] }; }
+  finally { localUi.testing = false; render(); }
+}
+function captureLocalDraft(): { key: string; base: string | null } {
+  return { key: document.querySelector<HTMLInputElement>('#local-api-key')?.value ?? '', base: document.querySelector<HTMLInputElement>('#local-base-url')?.value ?? null };
+}
+function restoreLocalDraft(draft: { key: string; base: string | null } | null): void {
+  if (!draft) return;
+  const key = document.querySelector<HTMLInputElement>('#local-api-key');
+  if (key) key.value = draft.key;
+  const base = document.querySelector<HTMLInputElement>('#local-base-url');
+  if (base && draft.base !== null) base.value = draft.base;
+}

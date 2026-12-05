@@ -1849,3 +1849,32 @@ mark {
   .hero-stack { width: min(500px, 100%); }
   .login { gap: 24px 56px; }
 }
+
+/* Desktop client: settings page, first-run notice, missing-key reminder */
+.local-settings { padding: 18px 20px; margin-top: 14px; }
+.local-settings h2 { margin: 0 0 8px; font-size: 17px; }
+.local-settings p { margin: 6px 0; line-height: 1.7; }
+.local-settings summary { cursor: pointer; font-weight: 700; }
+.local-field { display: flex; gap: 10px; margin-top: 12px; }
+.local-field input {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 9px;
+  background: var(--sheet);
+  padding: 0 12px;
+  font-size: 15px;
+}
+.local-field input::placeholder { color: var(--ink-3); }
+.local-actions { display: flex; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+.local-note { border-radius: 9px; padding: 8px 12px; font-size: 14px; }
+.local-note.ok { background: var(--marker-soft); color: var(--ink); }
+.local-note.warn { background: var(--orange-soft); border: 1px solid var(--orange-line); color: var(--orange-ink); }
+.local-check { display: flex; gap: 10px; align-items: center; font-size: 15px; cursor: pointer; }
+.local-check input { width: 18px; height: 18px; accent-color: var(--red); }
+.local-first-run { margin: 10px 0 18px; padding-left: 20px; line-height: 1.9; color: var(--ink-2); }
+.local-key-note { margin-bottom: 14px; }
+@media (max-width: 640px) {
+  .local-field { flex-direction: column; }
+}

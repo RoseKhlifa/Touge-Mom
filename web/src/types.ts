@@ -325,3 +325,27 @@ export interface AppState {
   cancelingJobs: string[];
   jobMode: JobMode;
 }
+
+/** The desktop client's settings, kept on the student's own computer. */
+export interface LocalSettings {
+  version: string;
+  dataDir: string;
+  /** 'memory' means no system keychain: the key is lost when the client quits. */
+  secretStore: 'keychain' | 'memory';
+  model: { configured: boolean; keyHint: string; baseUrl: string };
+  uploadAnswers: boolean;
+  firstRunAcknowledged: boolean;
+}
+export interface LocalSettingsUpdate {
+  api_key?: string;
+  clear_api_key?: boolean;
+  model_base_url?: string;
+  upload_answers?: boolean;
+  first_run_acknowledged?: boolean;
+}
+export interface ModelTestResult {
+  ok: boolean;
+  /** not_configured, unauthorized, payment_required, unsupported or network. */
+  error: string;
+  balances: { currency: string; total: string }[];
+}

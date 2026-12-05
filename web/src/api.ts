@@ -9,6 +9,7 @@ import type {
   Homework,
   JobList,
   JobRequest,
+  LocalSettings, LocalSettingsUpdate, ModelTestResult,
   QuestionBankSummary,
   SupportTicket, SupportTicketDetail, TicketCategory, TicketStatus, TicketList, TicketListOptions, TicketCreateRequest, TicketReplyRequest,
   User,
@@ -46,6 +47,22 @@ function normalizeAdminJob(value: unknown): AdminJob {
 
 function text(value: unknown, fallback = ''): string {
   return typeof value === 'string' ? value : value == null ? fallback : String(value);
+}
+
+function normalizeLocalSettings(value: unknown): LocalSettings {
+  const root = asRecord(value), model = asRecord(root.model);
+  return {
+    version: text(root.version), dataDir: text(root.data_dir),
+    secretStore: root.secret_store === 'memory' ? 'memory' : 'keychain',
+    model: { configured: model.configured === true, keyHint: text(model.key_hint), baseUrl: text(model.base_url) },
+    uploadAnswers: root.upload_answers !== false, firstRunAcknowledged: root.first_run_acknowledged === true,
+  };
+}
+
+function normalizeModelTest(value: unknown): ModelTestResult {
+  const root = asRecord(value);
+  const balances = Array.isArray(root.balances) ? root.balances.map(item => { const row = asRecord(item); return { currency: text(row.currency), total: text(row.total) }; }) : [];
+  return { ok: root.ok === true, error: text(root.error), balances };
 }
 
 function number(value: unknown): number | undefined {
@@ -356,6 +373,10 @@ export interface EducoderApi {
   courses(): Promise<Course[]>;
   questionBankSummary(): Promise<QuestionBankSummary>;
   todayServiceSummary(): Promise<DailyServiceSummary>;
+  /** Desktop client only: settings kept on the student's computer. */
+  localSettings(): Promise<LocalSettings>;
+  updateLocalSettings(update: LocalSettingsUpdate): Promise<LocalSettings>;
+  testLocalModel(): Promise<ModelTestResult>;
   homeworks(courseIdentifier: string): Promise<Homework[]>;
   exercises(courseIdentifier: string): Promise<{ items: Exercise[]; courseIdentifier?: string }>;
   enter(courseIdentifier: string, homeworkId: number): Promise<EnteredTask>;
@@ -493,6 +514,18 @@ export class BrowserApi implements EducoderApi {
 
   async todayServiceSummary(): Promise<DailyServiceSummary> {
     return normalizeDailyServiceSummary(await this.request<unknown>('/api/service/today-summary'));
+  }
+
+  async localSettings(): Promise<LocalSettings> {
+    return normalizeLocalSettings(await this.request<unknown>('/api/local/settings'));
+  }
+
+  async updateLocalSettings(update: LocalSettingsUpdate): Promise<LocalSettings> {
+    return normalizeLocalSettings(await this.request<unknown>('/api/local/settings', { method: 'POST', body: JSON.stringify(update) }));
+  }
+
+  async testLocalModel(): Promise<ModelTestResult> {
+    return normalizeModelTest(await this.request<unknown>('/api/local/model-test', { method: 'POST', body: '{}' }));
   }
 
   async homeworks(courseIdentifier: string): Promise<Homework[]> {

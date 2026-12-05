@@ -68,7 +68,7 @@ let version=0;
 async function app(overrides={}, options={}) {
   const document=new Document(),requests=[],timers=new Map(),windowListeners=new Map();let timerId=0,reloadCount=0;document.assetRevision=options.assetRevision||'';document.appVersion=options.appVersion||'';
   const scrollCalls=[];
-  globalThis.HTMLInputElement=Input;globalThis.document=document;globalThis.window={location:{reload(){reloadCount++;}},addEventListener(name,handler){windowListeners.set(name,handler);},scrollY:0,
+  globalThis.HTMLInputElement=Input;globalThis.document=document;globalThis.window={location:{reload(){reloadCount++;},hostname:options.hostname||''},addEventListener(name,handler){windowListeners.set(name,handler);},scrollY:0,
     // A browser keeps the page offset when markup is replaced; it moves only
     // when something asks it to, which is what these calls record.
     scrollTo(option){const top=typeof option==='object'?option.top:option;scrollCalls.push(top);globalThis.window.scrollY=top;},
@@ -1862,4 +1862,66 @@ await test('consumer course service and administrator boundary',async t=>{
     assert.doesNotMatch(page.html(), /当次/);
   });
 
+});
+
+await test('desktop client settings page', async t => {
+  const localSettings = (extra = {}) => ({ mode: 'local', version: '0.1.193', data_dir: '/home/student/.config/TougeMom', secret_store: 'keychain', model: { configured: false }, upload_answers: true, first_run_acknowledged: false, ...extra });
+  await t.test('shows settings instead of tickets, asks once for the first-run notice and never renders the key', async () => {
+    let current = localSettings();
+    const posts = [];
+    const page = await app({
+      '/api/local/settings': options => {
+        if (options?.method === 'POST') {
+          const body = JSON.parse(options.body); posts.push(body);
+          if (body.first_run_acknowledged) current = { ...current, first_run_acknowledged: true };
+          if (body.api_key) current = { ...current, model: { configured: true, key_hint: 'sk-…cdef' } };
+          if (body.upload_answers === false) current = { ...current, upload_answers: false };
+        }
+        return ok(current);
+      },
+      '/api/local/model-test': () => ok({ ok: true, balances: [{ currency: 'CNY', total: '9.50' }] }),
+    }, { hostname: '127.0.0.1' });
+    assert.match(page.html(), /欢迎使用头歌妈妈/);
+    page.get('[data-action="modal-confirm"]').dispatch('click'); await settle();
+    assert.deepEqual(posts[0], { first_run_acknowledged: true });
+    assert.doesNotMatch(page.html(), /欢迎使用头歌妈妈/);
+    assert.match(page.html(), /data-nav="settings"/);
+    assert.match(page.html(), /本机版/);
+    assert.doesNotMatch(page.html(), /问题反馈/);
+    assert.ok(!page.requests.some(request => request.url === '/api/service/today-summary' || request.url.startsWith('/api/tickets')), 'hosted-only endpoints were requested');
+    assert.match(page.html(), /还没有填写模型 API key/);
+    page.get('[data-nav="settings"]').dispatch('click'); await settle();
+    assert.match(page.html(), /模型 API key/);
+    assert.doesNotMatch(page.html(), /还没有填写模型 API key：/);
+    page.get('#local-api-key').value = 'sk-secret-0123456789abcdef';
+    page.get('[data-action="local-save-key"]').dispatch('click'); await settle();
+    assert.deepEqual(posts.at(-1), { api_key: 'sk-secret-0123456789abcdef' });
+    assert.doesNotMatch(page.html(), /0123456789abcdef/);
+    assert.equal(page.get('#local-api-key').value, '');
+    assert.match(page.html(), /已填写 sk-…cdef/);
+    page.get('[data-action="local-test-model"]').dispatch('click'); await settle();
+    assert.match(page.html(), /连接正常，账户余额 9\.50 元/);
+    const upload = page.get('#local-upload'); upload.checked = false; upload.dispatch('change'); await settle();
+    assert.deepEqual(posts.at(-1), { upload_answers: false });
+  });
+  await t.test('keeps a key being typed when the page repaints', async () => {
+    const page = await app({
+      '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true, model: { configured: true, key_hint: 'sk-…abcd' } })),
+      '/api/local/model-test': () => ok({ ok: false, error: 'unauthorized', balances: [] }),
+    }, { hostname: 'localhost' });
+    page.get('[data-nav="settings"]').dispatch('click'); await settle();
+    page.get('#local-api-key').value = 'sk-half-typed';
+    const before = page.html();
+    page.get('[data-action="local-test-model"]').dispatch('click'); await settle();
+    assert.notEqual(page.html(), before, 'the test result should repaint the page');
+    assert.match(page.html(), /API key 无效/);
+    assert.equal(page.get('#local-api-key').value, 'sk-half-typed');
+    assert.doesNotMatch(page.html(), /sk-half-typed/);
+  });
+  await t.test('the hosted web version never asks for local settings', async () => {
+    const page = await app();
+    assert.ok(!page.requests.some(request => request.url.startsWith('/api/local/')));
+    assert.match(page.html(), /问题反馈/);
+    assert.doesNotMatch(page.html(), /data-nav="settings"/);
+  });
 });
