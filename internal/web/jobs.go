@@ -58,6 +58,13 @@ func (r *JobRuntime) modelBalance() *modelBalance {
 
 // SetModel switches the model for jobs started from now on; an empty key
 // removes it. Jobs already running finish with the model they started with.
+// ActiveAnswers counts the answer jobs queued or running; the collection
+// lane is not counted.
+func (r *JobRuntime) ActiveAnswers() int {
+	stats := r.manager.Stats()
+	return stats.AnswerRunning + stats.AnswerQueued
+}
+
 func (r *JobRuntime) SetModel(key, baseURL string) error {
 	current := r.model.Load()
 	if current == nil {

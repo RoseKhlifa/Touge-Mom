@@ -58,8 +58,8 @@ export function renderLocalSettings(s: LocalSettings, ui: LocalSettingsUi): stri
   <section class="card local-settings"><h2>关于</h2><p class="subtext">版本 ${e(s.version)} · 数据保存在 ${e(s.dataDir)}</p></section>`;
 }
 
-export function renderFirstRun(): string {
-  return `<h2 id="modal-title">欢迎使用头歌妈妈</h2>
+export function renderFirstRun(title = '欢迎使用头歌妈妈'): string {
+  return `<h2 id="modal-title">${e(title)}</h2>
   <ul class="local-first-run">
     <li>你的头歌账号、密码和模型 API key 只保存在这台电脑上，不会发送给头歌妈妈的服务器。</li>
     <li>题库里有答案的关卡直接完成；没有的，用你自己的 API key 调用大模型来做。</li>

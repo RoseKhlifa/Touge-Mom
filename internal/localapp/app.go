@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/netip"
@@ -31,6 +32,12 @@ type Options struct {
 	DataDir string
 	// StaticDir holds the web interface.
 	StaticDir string
+	// StaticFS, when set, replaces StaticDir: the packaged client embeds the
+	// interface.
+	StaticFS fs.FS
+	// OpenURL shows an outside web page in the system browser. The window the
+	// client opens cannot follow links that leave this service itself.
+	OpenURL func(string) error
 	// Addr is the host:port the service is reached on. Requests naming any
 	// other host are refused, which stops DNS rebinding from a web page. Empty
 	// accepts any host (an in-process window, no network listener).
@@ -59,6 +66,7 @@ type App struct {
 	secrets Secrets
 	dir     string
 	hosts   map[string]bool
+	openURL func(string) error
 
 	mu       sync.Mutex
 	settings settings
@@ -93,6 +101,7 @@ func Open(opts Options) (*App, error) {
 	cfg := web.DefaultConfig()
 	cfg.HTTPAddr = opts.Addr
 	cfg.StaticDir = opts.StaticDir
+	cfg.StaticFS = opts.StaticFS
 	cfg.DataDir = dir
 	cfg.SessionTTL = 24 * time.Hour
 	// One student on one computer: a few jobs at a time are plenty and keep
@@ -112,7 +121,7 @@ func Open(opts Options) (*App, error) {
 	}
 	server := web.NewServer(cfg)
 	server.AttachJobs(runtime)
-	app := &App{server: server, runtime: runtime, secrets: secrets, dir: dir, settings: saved, modelKey: key}
+	app := &App{server: server, runtime: runtime, secrets: secrets, dir: dir, openURL: opts.OpenURL, settings: saved, modelKey: key}
 	if opts.Addr != "" {
 		host, port, err := net.SplitHostPort(opts.Addr)
 		if err != nil {
@@ -147,6 +156,10 @@ func (a *App) Run(ctx context.Context) {
 
 // Close stops the job system; running jobs are recorded as interrupted.
 func (a *App) Close(ctx context.Context) error { return a.runtime.Close(ctx) }
+
+// Busy reports whether answer jobs are queued or running, which quitting
+// would stop.
+func (a *App) Busy() bool { return a.runtime.ActiveAnswers() > 0 }
 
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if a.hosts != nil && !a.hosts[strings.ToLower(r.Host)] {
@@ -185,7 +198,9 @@ func (a *App) handleLocal(w http.ResponseWriter, r *http.Request) {
 		a.updateSettings(w, r)
 	case r.URL.Path == "/api/local/model-test" && r.Method == http.MethodPost:
 		a.testModel(w, r)
-	case r.URL.Path == "/api/local/settings" || r.URL.Path == "/api/local/model-test":
+	case r.URL.Path == "/api/local/open" && r.Method == http.MethodPost:
+		a.openExternal(w, r)
+	case r.URL.Path == "/api/local/settings" || r.URL.Path == "/api/local/model-test" || r.URL.Path == "/api/local/open":
 		writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "请求方法不支持")
 	default:
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "接口不存在")
@@ -415,6 +430,59 @@ type envelope struct {
 type apiError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+}
+
+// openExternal shows an https page, such as a level on Educoder, in the
+// system browser.
+func (a *App) openExternal(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		URL string `json:"url"`
+	}
+	if err := decodeJSON(r, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "请求内容无效")
+		return
+	}
+	target, ok := externalURL(input.URL)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "INVALID_URL", "只能打开 https 网页")
+		return
+	}
+	if a.openURL == nil {
+		writeError(w, http.StatusNotImplemented, "OPEN_UNAVAILABLE", "请在浏览器里打开这个链接")
+		return
+	}
+	if err := a.openURL(target); err != nil {
+		writeError(w, http.StatusInternalServerError, "OPEN_FAILED", "打不开浏览器，请手动打开这个链接")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"opened": true})
+}
+
+// externalURL accepts an https address of a named site and returns it
+// re-encoded. Anything else (other schemes, credentials, IP addresses, odd
+// ports) could reach a local program or service through the system's URL
+// handler, so it is refused.
+func externalURL(raw string) (string, bool) {
+	if len(raw) > 2048 {
+		return "", false
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil || parsed.Opaque != "" || parsed.Port() != "" {
+		return "", false
+	}
+	host := parsed.Hostname()
+	if host == "" || !strings.Contains(host, ".") || strings.HasSuffix(strings.ToLower(host), ".localhost") {
+		return "", false
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return "", false
+	}
+	for _, r := range host {
+		if !(r == '-' || r == '.' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
+			return "", false
+		}
+	}
+	return parsed.String(), true
 }
 
 func writeJSON(w http.ResponseWriter, status int, data any) {

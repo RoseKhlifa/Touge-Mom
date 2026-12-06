@@ -28,6 +28,8 @@ type Page = 'courses' | 'progress' | 'support' | 'settings' | 'admin-support' | 
 // Desktop client only (local.ts): the page is served from this computer and
 // the settings live here. The hosted web version leaves these empty.
 const localCandidate = isLocalHost(window.location?.hostname ?? '');
+// The open-source project, where the desktop client's users report problems.
+const projectIssues = 'https://github.com/RoseKhlifa/Touge-Mom/issues';
 let localSettings: LocalSettings | null = null;
 const localUi: LocalSettingsUi = { saving: false, testing: false, test: null, error: '' };
 interface TicketScreen extends TicketState { revision: number; detailRevision: number; detailError: string; detailLoading: boolean }
@@ -265,10 +267,10 @@ function renderLoginHero(): string {
 function renderLogin(): string {
   const steps: Array<[string, string, string]> = [
     ['book', '选课程', '挑一门，或者一次做完全部。'],
-    ['tasks', '后台完成', '关掉页面也不会中断。'],
+    localSettings ? ['tasks', '自动完成', '程序开着就会一直做下去。'] : ['tasks', '后台完成', '关掉页面也不会中断。'],
     ['grid', '看每一关', '每份作业、每个关卡都看得到。'],
   ];
-  const trust = ['头歌账号直接登录，不用注册', '成绩以头歌为准', '做题数据用于题目与答案复用'];
+  const trust = ['头歌账号直接登录，不用注册', '成绩以头歌为准', localSettings ? '账号和 API key 只存在这台电脑' : '做题数据用于题目与答案复用'];
   const reveal = passwordVisible;
   const sms = loginMode === 'sms';
   const wechat = loginMode === 'wechat';
@@ -300,7 +302,7 @@ function renderLogin(): string {
   const submit = wechat ? '' : `<button class="btn red full" type="submit" ${state.signingIn || state.sendingCode ? 'disabled' : ''}>${state.signingIn ? '正在登录…' : '登录'}</button>`;
   return `<main id="view-login" class="login">
     <header class="login-top">
-      <div class="brand login-brand-mark"><img class="brand-logo" src="/assets/brand-logo.png?v=0.1.50" alt="" width="64" height="64" decoding="async"><span class="brand-name">头歌妈妈</span><span class="brand-domain">touge.mom</span></div>
+      <div class="brand login-brand-mark"><img class="brand-logo" src="/assets/brand-logo.png?v=0.1.50" alt="" width="64" height="64" decoding="async"><span class="brand-name">头歌妈妈</span><span class="brand-domain">${localSettings ? '本机版' : 'touge.mom'}</span></div>
       <h1>选好课程，<br>剩下交给我们。</h1>
       <p class="lead">用头歌账号登录，挑出没做完的作业。每份作业、每个关卡的进度，回来就能看见。</p>
     </header>
@@ -320,9 +322,11 @@ function renderLogin(): string {
       ${state.loginError ? `<div class="form-feedback" role="alert">${e(state.loginError)}</div>` : ''}
       ${state.loginNotice ? `<div class="login-success" role="status">${e(state.loginNotice)}</div>` : ''}
       ${submit}
-      <p class="fine">登录前请看<button class="link" type="button" data-action="user-guidelines" data-guidelines-source="login">《用户准则》</button>。平台会收集做题数据，用于题目与答案复用。</p>
+      ${localSettings
+        ? '<p class="fine">账号和密码只用来登录头歌，保存在这台电脑上。做通过的答案默认匿名分享到共享题库，可以在“设置”里关闭。<button class="link" type="button" data-action="user-guidelines" data-guidelines-source="login">使用说明</button></p>'
+        : '<p class="fine">登录前请看<button class="link" type="button" data-action="user-guidelines" data-guidelines-source="login">《用户准则》</button>。平台会收集做题数据，用于题目与答案复用。</p>'}
     </form>
-    <p class="login-aside">独立服务，成绩以头歌为准。<br>遇到问题，登录后可以提交反馈。</p></section></main>`;
+    <p class="login-aside">${localSettings ? `开源项目，成绩以头歌为准。<br>遇到问题，请到 <a class="link" href="${projectIssues}" target="_blank" rel="noopener noreferrer">GitHub</a> 反馈。` : '独立服务，成绩以头歌为准。<br>遇到问题，登录后可以提交反馈。'}</p></section></main>`;
 }
 function navItem(page: Page, label: string, name: string, badge = 0): string {
   const on = state.page === page;
@@ -466,7 +470,7 @@ function renderShell(): string {
           </dl>
         </section>
         <div class="side-notes">${localCandidate ? '' : renderTodaySummary()}${renderQuestionBank()}</div>
-        <div class="side-foot">独立服务，成绩以头歌为准，不承诺成绩或完成时限。<br><button class="link" type="button" data-action="user-guidelines" data-guidelines-source="sidebar">用户准则与数据说明</button> · ${questionBankCredit()}</div>
+        <div class="side-foot">${localSettings ? `开源项目，成绩以头歌为准，不承诺成绩或完成时限。<br><button class="link" type="button" data-action="user-guidelines" data-guidelines-source="sidebar">使用说明</button> · <a class="link" href="${projectIssues}" target="_blank" rel="noopener noreferrer">问题反馈</a> · ${questionBankCredit()}` : `独立服务，成绩以头歌为准，不承诺成绩或完成时限。<br><button class="link" type="button" data-action="user-guidelines" data-guidelines-source="sidebar">用户准则与数据说明</button> · ${questionBankCredit()}`}</div>
       </aside>
     </div>
     <nav class="bottom-nav" aria-label="主导航">${tabItem('courses', '我的课程', 'book')}${tabItem('progress', '完成进度', 'tasks', active + followUp)}${localSettings ? tabItem('settings', '设置', 'gear') : tabItem('support', '问题反馈', 'chat', openTickets)}${isAdmin() ? tabItem('admin-overview', '管理后台', 'grid') : ''}</nav>
@@ -1929,6 +1933,7 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener?.('focus', resumeVisibleCourseWork);
 function bindEvents(): void {
+  if (localSettings) document.querySelectorAll<HTMLAnchorElement>('[target="_blank"]').forEach(link => link.addEventListener('click', event => openOutside(event, link)));
   document.querySelector<HTMLFormElement>('#login-form')?.addEventListener('submit', event => { void login(event); });
   document.querySelectorAll<HTMLButtonElement>('[data-auth-mode]').forEach(button => button.addEventListener('click', () => changeLoginMode(button.dataset.authMode ?? '')));
   const imageRevision = wechatRevision;
@@ -2053,7 +2058,7 @@ function bindEvents(): void {
       case 'refresh-wechat': startWechatLogin(); break;
       case 'refresh': void loadCourses(true); break;
       case 'jobs-refresh': void loadJobs(); break;
-      case 'user-guidelines': guidelinesSource = button.dataset.guidelinesSource || 'login'; showModal(renderUserGuidelines(), null, 'guidelines'); break;
+      case 'user-guidelines': guidelinesSource = button.dataset.guidelinesSource || 'login'; showModal(localSettings ? renderFirstRun('使用说明') : renderUserGuidelines(), localSettings ? closeModal : null, 'guidelines'); break;
       case 'detail-refresh': refreshCourseDetail(); break;
       case 'bank-refresh': void loadQuestionBank(true); break;
       case 'admin-refresh': void loadAdmin(); break;
@@ -2146,6 +2151,14 @@ async function saveLocal(update: LocalSettingsUpdate): Promise<void> {
   } finally {
     localUi.saving = false; render();
   }
+}
+// The desktop client's window cannot open a new tab: an https link goes to
+// the system browser through the local service instead.
+function openOutside(event: Event, link: HTMLAnchorElement): void {
+  const href = link.getAttribute('href') ?? '';
+  if (!href.startsWith('https://')) return;
+  event.preventDefault();
+  void api.openExternal(href).catch(() => { window.open?.(href, '_blank', 'noopener,noreferrer'); });
 }
 async function testLocalModel(): Promise<void> {
   if (localUi.testing) return;

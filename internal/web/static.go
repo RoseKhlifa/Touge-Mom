@@ -29,43 +29,95 @@ type staticAsset struct {
 
 type staticHandler map[string]staticAsset
 
+// staticFiles is where the interface comes from: the web directory on disk,
+// or the copy embedded in the packaged desktop client.
+type staticFiles interface {
+	// read returns a regular file; a symbolic link is refused.
+	read(name string) (body []byte, modified time.Time, ok bool)
+	// walk reports each regular file below dir by its slash-separated name,
+	// without following symbolic links.
+	walk(dir string, found func(name string))
+}
+
+type diskFiles string
+
+func (root diskFiles) read(name string) ([]byte, time.Time, bool) {
+	filename := filepath.Join(string(root), filepath.FromSlash(name))
+	info, err := os.Lstat(filename)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, time.Time{}, false
+	}
+	body, err := os.ReadFile(filename)
+	if err != nil {
+		return nil, time.Time{}, false
+	}
+	return body, info.ModTime(), true
+}
+
+// WalkDir never follows symlinks, including a symlinked dist itself. This
+// prevents accidentally packaging or serving files outside the public build
+// tree.
+func (root diskFiles) walk(dir string, found func(string)) {
+	_ = filepath.WalkDir(filepath.Join(string(root), filepath.FromSlash(dir)), func(filename string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if relative, err := filepath.Rel(string(root), filename); err == nil {
+			found(filepath.ToSlash(relative))
+		}
+		return nil
+	})
+}
+
+type fsFiles struct{ fsys fs.FS }
+
+func (files fsFiles) read(name string) ([]byte, time.Time, bool) {
+	info, err := fs.Lstat(files.fsys, name)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, time.Time{}, false
+	}
+	body, err := fs.ReadFile(files.fsys, name)
+	if err != nil {
+		return nil, time.Time{}, false
+	}
+	return body, info.ModTime(), true
+}
+
+func (files fsFiles) walk(dir string, found func(string)) {
+	_ = fs.WalkDir(files.fsys, dir, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		found(name)
+		return nil
+	})
+}
+
 // Cache only public build outputs at startup. Source files, build helpers,
 // symlinks, directory listings and arbitrary SPA paths are never exposed.
-func newStaticHandler(dir string) http.Handler {
+func newStaticHandler(dir string) http.Handler { return newStaticFiles(diskFiles(dir)) }
+
+// newStaticHandlerFS serves the interface from fsys, laid out like the web
+// directory: the packaged desktop client embeds it.
+func newStaticHandlerFS(fsys fs.FS) http.Handler { return newStaticFiles(fsFiles{fsys}) }
+
+func newStaticFiles(files staticFiles) http.Handler {
 	assets := staticHandler{}
 	load := func(name, kind string) {
-		filename := filepath.Join(dir, filepath.FromSlash(name))
-		info, err := os.Lstat(filename)
-		if err != nil || !info.Mode().IsRegular() {
-			return
+		body, modified, ok := files.read(name)
+		if ok {
+			assets["/"+name] = staticAsset{body: body, kind: kind, modified: modified}
 		}
-		body, err := os.ReadFile(filename)
-		if err != nil {
-			return
-		}
-		assets["/"+name] = staticAsset{body: body, kind: kind, modified: info.ModTime()}
 	}
 	load("index.html", "text/html; charset=utf-8")
 	load("styles.css", "text/css; charset=utf-8")
 	// Brand artwork is an explicit public asset, not a general assets directory.
 	// Unrelated files (including accidental recordings or credentials) stay private.
 	load("assets/brand-logo.png", "image/png")
-	dist := filepath.Join(dir, "dist")
-	// WalkDir never follows symlinks, including a dist symlink. This prevents
-	// accidentally packaging or serving files outside the public build tree.
-	_ = filepath.WalkDir(dist, func(filename string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		relative, err := filepath.Rel(dir, filename)
-		if err != nil {
-			return nil
-		}
-		name := filepath.ToSlash(relative)
+	files.walk("dist", func(name string) {
 		if publicJS(name) {
 			load(name, "text/javascript; charset=utf-8")
 		}
-		return nil
 	})
 	// Vendored webfont package: the @font-face stylesheets plus the subset
 	// slices they point at. Same walk discipline as dist, so directories,
@@ -73,18 +125,10 @@ func newStaticHandler(dir string) http.Handler {
 	// Font bytes are deliberately absent from the revision graph below: the
 	// package is pinned per release, and hashing ~9 MB at every boot would buy
 	// no cache correctness.
-	_ = filepath.WalkDir(filepath.Join(dir, "fonts"), func(filename string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		relative, err := filepath.Rel(dir, filename)
-		if err != nil {
-			return nil
-		}
-		if name := filepath.ToSlash(relative); publicFont(name) {
+	files.walk("fonts", func(name string) {
+		if publicFont(name) {
 			load(name, fontContentType(name))
 		}
-		return nil
 	})
 	// Version the complete module graph, not only index.html's entry point.
 	// A dependency change must change its URL even when an intermediary cache

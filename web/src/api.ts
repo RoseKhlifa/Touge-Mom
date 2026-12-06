@@ -377,6 +377,7 @@ export interface EducoderApi {
   localSettings(): Promise<LocalSettings>;
   updateLocalSettings(update: LocalSettingsUpdate): Promise<LocalSettings>;
   testLocalModel(): Promise<ModelTestResult>;
+  openExternal(url: string): Promise<void>;
   homeworks(courseIdentifier: string): Promise<Homework[]>;
   exercises(courseIdentifier: string): Promise<{ items: Exercise[]; courseIdentifier?: string }>;
   enter(courseIdentifier: string, homeworkId: number): Promise<EnteredTask>;
@@ -526,6 +527,10 @@ export class BrowserApi implements EducoderApi {
 
   async testLocalModel(): Promise<ModelTestResult> {
     return normalizeModelTest(await this.request<unknown>('/api/local/model-test', { method: 'POST', body: '{}' }));
+  }
+
+  async openExternal(url: string): Promise<void> {
+    await this.request<unknown>('/api/local/open', { method: 'POST', body: JSON.stringify({ url }) });
   }
 
   async homeworks(courseIdentifier: string): Promise<Homework[]> {

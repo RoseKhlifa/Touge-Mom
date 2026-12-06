@@ -1,6 +1,6 @@
 // Command client runs 头歌妈妈 on this computer: the single-user service on
-// 127.0.0.1, opened in the default browser. The desktop window build will wrap
-// the same service.
+// 127.0.0.1, shown in its own window (WebView2 on Windows, WKWebView on
+// macOS) or, where no window is available, in the default browser.
 package main
 
 import (
@@ -9,13 +9,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"io/fs"
+	"log"
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"syscall"
 	"time"
 
@@ -23,21 +24,35 @@ import (
 	"educoder-cli/internal/localapp"
 )
 
-const defaultAddr = "127.0.0.1:11455"
+const (
+	defaultAddr = "127.0.0.1:11455"
+	appTitle    = "头歌妈妈"
+	// The window's logical size; each platform keeps it inside the screen.
+	windowWidth, windowHeight = 1280, 860
+	minWidth, minHeight       = 760, 560
+)
+
+// errNoWindow means this computer cannot show the client's own window; the
+// client falls back to the default browser.
+var errNoWindow = errors.New("no native window")
 
 func main() {
 	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, "头歌妈妈:", err)
+		log.Println("头歌妈妈:", err)
+		alert("头歌妈妈遇到了问题", err.Error())
 		os.Exit(1)
 	}
 }
 
 func run() error {
 	addr := flag.String("addr", defaultAddr, "本机监听地址")
-	webDir := flag.String("web", "", "界面文件目录（默认找程序旁边的 web 目录）")
+	webDir := flag.String("web", "", "界面文件目录（默认用程序内置的界面，或程序旁边的 web 目录）")
 	dataDir := flag.String("data", "", "数据目录（默认在用户配置目录下的 TougeMom）")
-	noBrowser := flag.Bool("no-browser", false, "启动后不自动打开浏览器")
+	ui := flag.String("ui", "window", "界面：window 独立窗口，browser 默认浏览器，none 只启动服务")
 	flag.Parse()
+	if *ui != "window" && *ui != "browser" && *ui != "none" {
+		return errors.New("-ui 只能是 window、browser 或 none")
+	}
 	host, _, err := net.SplitHostPort(*addr)
 	if err != nil || (host != "127.0.0.1" && host != "localhost" && host != "::1") {
 		return errors.New("只能监听本机地址，例如 127.0.0.1:11455")
@@ -45,23 +60,32 @@ func run() error {
 	address := "http://" + *addr + "/"
 	listener, err := net.Listen("tcp", *addr)
 	if err != nil {
-		// The port is the single-instance lock: a second launch opens the copy
+		// The port is the single-instance lock: a second launch shows the copy
 		// that is already running instead of starting another job system.
 		if alreadyRunning(*addr) {
 			fmt.Println("头歌妈妈已经在运行：", address)
-			if *noBrowser {
+			if *ui == "none" || focusWindow() {
 				return nil
 			}
-			return openBrowser(address)
+			return openURL(address)
 		}
-		return fmt.Errorf("端口 %s 被其他程序占用", *addr)
+		return fmt.Errorf("端口 %s 被其他程序占用，请关闭占用它的程序后再打开头歌妈妈", *addr)
 	}
-	static, err := findWebDir(*webDir)
-	if err != nil {
+	if *dataDir == "" {
+		if *dataDir, err = localapp.DefaultDataDir(); err != nil {
+			listener.Close()
+			return err
+		}
+	}
+	if err := openLog(*dataDir); err != nil {
+		log.Println("无法写入日志文件:", err)
+	}
+	opts := localapp.Options{DataDir: *dataDir, Addr: *addr, OpenURL: openURL}
+	if opts.StaticFS, opts.StaticDir, err = interfaceFiles(*webDir); err != nil {
 		listener.Close()
 		return err
 	}
-	app, err := localapp.Open(localapp.Options{DataDir: *dataDir, StaticDir: static, Addr: *addr})
+	app, err := localapp.Open(opts)
 	if err != nil {
 		listener.Close()
 		return err
@@ -72,23 +96,78 @@ func run() error {
 	server := &http.Server{Handler: app, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 120 * time.Second}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.Serve(listener) }()
-	fmt.Printf("头歌妈妈 %s 已启动：%s\n关闭这个窗口即可退出。\n", buildinfo.Current(), address)
-	if !*noBrowser {
-		if err := openBrowser(address); err != nil {
-			fmt.Println("请手动在浏览器打开：", address)
+	log.Printf("头歌妈妈 %s 已启动：%s", buildinfo.Current(), address)
+	// A signal (Ctrl+C in a terminal, or a request to end the program) closes
+	// the window without asking; the service then shuts down in order.
+	go func() {
+		<-ctx.Done()
+		closeWindow()
+	}()
+
+	switch *ui {
+	case "window":
+		err = showWindow(address, app.Busy)
+		if errors.Is(err, errNoWindow) {
+			log.Println("没有可用的独立窗口，改用浏览器:", err)
+			err = useBrowser(ctx, address, app.Busy, noWindowNote(err))
 		}
+	case "browser":
+		err = useBrowser(ctx, address, app.Busy, "")
+	default:
+		fmt.Printf("头歌妈妈 %s 已启动：%s\n按 Ctrl+C 退出。\n", buildinfo.Current(), address)
+		<-ctx.Done()
 	}
 	select {
-	case <-ctx.Done():
-	case err := <-serveErr:
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return err
+	case serveErr := <-serveErr:
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) && err == nil {
+			err = serveErr
 		}
+	default:
 	}
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = server.Shutdown(shutdown)
-	return app.Close(shutdown)
+	if closeErr := app.Close(shutdown); err == nil {
+		err = closeErr
+	}
+	log.Println("头歌妈妈已退出")
+	return err
+}
+
+// useBrowser shows the service in the default browser and keeps it running
+// until the student quits.
+func useBrowser(ctx context.Context, address string, busy func() bool, note string) error {
+	if err := openURL(address); err != nil {
+		note += "请在浏览器里打开 " + address + "\n\n"
+	}
+	waitForQuit(ctx, address, busy, note)
+	return nil
+}
+
+// interfaceFiles selects the web interface: the -web directory, the copy
+// built into this program, the web folder next to the program, or ./web when
+// running from the source tree.
+func interfaceFiles(flagValue string) (fs.FS, string, error) {
+	if flagValue == "" {
+		if bundled := buildinfo.WebAssets(); bundled != nil {
+			return bundled, "", nil
+		}
+	}
+	candidates := []string{}
+	if flagValue != "" {
+		candidates = append(candidates, flagValue)
+	} else {
+		if exe, err := os.Executable(); err == nil {
+			candidates = append(candidates, filepath.Join(filepath.Dir(exe), "web"))
+		}
+		candidates = append(candidates, "web")
+	}
+	for _, dir := range candidates {
+		if _, err := os.Stat(filepath.Join(dir, "dist", "app.js")); err == nil {
+			return nil, dir, nil
+		}
+	}
+	return nil, "", errors.New("找不到界面文件：请先运行 npm run build，或用 -web 指定 web 目录")
 }
 
 // alreadyRunning reports whether 头歌妈妈 answers on addr.
@@ -105,35 +184,33 @@ func alreadyRunning(addr string) bool {
 	return resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&info) == nil && info.Version != ""
 }
 
-// findWebDir returns the interface directory: the -web flag, the web folder
-// next to the program, or ./web when running from the source tree.
-func findWebDir(flagValue string) (string, error) {
-	candidates := []string{}
-	if flagValue != "" {
-		candidates = append(candidates, flagValue)
-	} else {
-		if exe, err := os.Executable(); err == nil {
-			candidates = append(candidates, filepath.Join(filepath.Dir(exe), "web"))
-		}
-		candidates = append(candidates, "web")
+// openLog also writes the log to client.log in the data directory: a window
+// has no console, and a short history helps with a problem report. The file
+// starts over once it passes 4 MB and stays open until the program ends, so
+// an error on the way out is recorded too.
+func openLog(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
 	}
-	for _, dir := range candidates {
-		if _, err := os.Stat(filepath.Join(dir, "dist", "app.js")); err == nil {
-			return dir, nil
-		}
+	name := filepath.Join(dir, "client.log")
+	if info, err := os.Stat(name); err == nil && info.Size() > 4<<20 {
+		_ = os.Rename(name, name+".1")
 	}
-	return "", errors.New("找不到界面文件：请先运行 npm run build，或用 -web 指定 web 目录")
+	file, err := os.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	log.SetOutput(everyWriter{file, os.Stderr})
+	return nil
 }
 
-func openBrowser(address string) error {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", address)
-	case "darwin":
-		cmd = exec.Command("open", address)
-	default:
-		cmd = exec.Command("xdg-open", address)
+// everyWriter writes to each writer whatever the others do: a windowed
+// program on Windows has no usable stderr.
+type everyWriter []io.Writer
+
+func (writers everyWriter) Write(p []byte) (int, error) {
+	for _, w := range writers {
+		_, _ = w.Write(p)
 	}
-	return cmd.Start()
+	return len(p), nil
 }

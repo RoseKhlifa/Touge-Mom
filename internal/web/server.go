@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -55,6 +56,9 @@ type Config struct {
 	// TrustedProxies are the peers allowed to state the client address they
 	// forward, used only for the per-source login budgets.
 	TrustedProxies []netip.Prefix
+	// StaticFS, when set, replaces StaticDir: the packaged desktop client
+	// carries its interface inside the executable.
+	StaticFS fs.FS
 }
 
 func DefaultConfig() Config {
@@ -146,7 +150,11 @@ func NewServerWithFactory(config Config, factory ClientFactory) *Server {
 		factory = func(baseURL string) EducoderClient { return educoder.New(baseURL) }
 	}
 	s := &Server{config: config, store: NewSessionStore(config.SessionTTL), factory: factory, avatars: avatar.New(), loginLimits: newLoginLimiter(), wechatLogins: newWeChatLoginStore(), settledProgress: newSettledProgressCache()}
-	s.static = newStaticHandler(config.StaticDir)
+	if config.StaticFS != nil {
+		s.static = newStaticHandlerFS(config.StaticFS)
+	} else {
+		s.static = newStaticHandler(config.StaticDir)
+	}
 	return s
 }
 

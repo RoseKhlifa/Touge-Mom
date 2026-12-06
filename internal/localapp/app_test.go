@@ -200,3 +200,38 @@ func TestModelTestReadsTheBalance(t *testing.T) {
 		t.Fatalf("empty balance: %+v", got)
 	}
 }
+
+func TestOpenShowsOnlyHTTPSPagesInTheBrowser(t *testing.T) {
+	app := openTest(t, t.TempDir(), NewMemorySecrets())
+	var opened []string
+	app.openURL = func(u string) error { opened = append(opened, u); return nil }
+	same := map[string]string{"Origin": "http://" + testAddr}
+	good := "https://www.educoder.net/classrooms/abc123/common_homework/9000001/detail?tab=1"
+	if r := call(t, app, http.MethodPost, "/api/local/open", `{"url":"`+good+`"}`, same); r.Status != http.StatusOK {
+		t.Fatalf("open status=%d body=%s", r.Status, r.Body)
+	}
+	for _, bad := range []string{
+		"http://www.educoder.net/", "javascript:alert(1)", "file:///C:/Windows/system32/calc.exe",
+		"https://127.0.0.1/", "https://[::1]/", "https://localhost/", "https://app.localhost/",
+		"https://user:pass@www.example.com/", "https://www.educoder.net:8443/", "ms-settings:privacy",
+		"https://exa mple.com/", "https://例子.cn/", "//www.educoder.net/", "",
+	} {
+		body, _ := json.Marshal(map[string]string{"url": bad})
+		if r := call(t, app, http.MethodPost, "/api/local/open", string(body), same); r.Status != http.StatusBadRequest {
+			t.Errorf("%q status=%d body=%s", bad, r.Status, r.Body)
+		}
+	}
+	if r := call(t, app, http.MethodPost, "/api/local/open", `{"url":"https://github.com/"}`, map[string]string{"Origin": "https://evil.example"}); r.Status != http.StatusForbidden {
+		t.Fatalf("cross-origin open status=%d", r.Status)
+	}
+	if r := call(t, app, http.MethodGet, "/api/local/open", "", nil); r.Status != http.StatusMethodNotAllowed {
+		t.Fatalf("GET open status=%d", r.Status)
+	}
+	if len(opened) != 1 || opened[0] != good {
+		t.Fatalf("opened=%q", opened)
+	}
+	app.openURL = func(string) error { return fmt.Errorf("no browser") }
+	if r := call(t, app, http.MethodPost, "/api/local/open", `{"url":"https://github.com/"}`, same); r.Status != http.StatusInternalServerError || r.Error == nil || r.Error.Code != "OPEN_FAILED" {
+		t.Fatalf("failed open status=%d body=%s", r.Status, r.Body)
+	}
+}

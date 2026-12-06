@@ -1887,7 +1887,7 @@ await test('desktop client settings page', async t => {
     assert.doesNotMatch(page.html(), /欢迎使用头歌妈妈/);
     assert.match(page.html(), /data-nav="settings"/);
     assert.match(page.html(), /本机版/);
-    assert.doesNotMatch(page.html(), /问题反馈/);
+    assert.doesNotMatch(page.html(), /data-nav="support"/);
     assert.ok(!page.requests.some(request => request.url === '/api/service/today-summary' || request.url.startsWith('/api/tickets')), 'hosted-only endpoints were requested');
     assert.match(page.html(), /还没有填写模型 API key/);
     page.get('[data-nav="settings"]').dispatch('click'); await settle();
@@ -1923,5 +1923,42 @@ await test('desktop client settings page', async t => {
     assert.ok(!page.requests.some(request => request.url.startsWith('/api/local/')));
     assert.match(page.html(), /问题反馈/);
     assert.doesNotMatch(page.html(), /data-nav="settings"/);
+    const outside = page.document.querySelectorAll('[target="_blank"]');
+    assert.ok(outside.length > 0);
+    outside[0].dispatch('click'); await settle();
+    assert.ok(!page.requests.some(request => request.url === '/api/local/open'), 'a browser follows the link itself');
+  });
+  await t.test('sends outside links to the system browser, since the window cannot open tabs', async () => {
+    const opened = [];
+    const page = await app({
+      '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true })),
+      '/api/local/open': options => { opened.push(JSON.parse(options.body)); return ok({ opened: true }); },
+    }, { hostname: '127.0.0.1' });
+    const outside = page.document.querySelectorAll('[target="_blank"]');
+    assert.ok(outside.length >= 2, 'the sidebar links to the project and the question bank source');
+    for (const link of outside) link.dispatch('click');
+    await settle();
+    assert.deepEqual(opened.map(body => body.url), outside.map(link => link.attributes.href));
+    assert.ok(opened.some(body => body.url === 'https://github.com/RoseKhlifa/Touge-Mom/issues'));
+    assert.match(page.html(), /使用说明/);
+    assert.doesNotMatch(page.html(), /用户准则与数据说明/);
+    page.get('[data-guidelines-source="sidebar"]').dispatch('click'); await settle();
+    assert.match(page.html(), /<h2 id="modal-title">使用说明<\/h2>/);
+    page.get('[data-action="modal-confirm"]').dispatch('click'); await settle();
+    assert.doesNotMatch(page.html(), /modal-title/);
+  });
+  await t.test('the sign-in page speaks for the desktop client', async () => {
+    const page = await app({
+      '/api/auth/me': () => failure(401, 'AUTH_REQUIRED', 'x'),
+      '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true })),
+    }, { hostname: '127.0.0.1' });
+    assert.match(page.html(), /id="view-login"/);
+    assert.match(page.html(), /本机版/);
+    assert.match(page.html(), /程序开着就会一直做下去/);
+    assert.match(page.html(), /账号和 API key 只存在这台电脑/);
+    assert.doesNotMatch(page.html(), /关掉页面也不会中断|登录后可以提交反馈|平台会收集做题数据/);
+    const hosted = await app({ '/api/auth/me': () => failure(401, 'AUTH_REQUIRED', 'x') });
+    assert.match(hosted.html(), /touge\.mom/);
+    assert.match(hosted.html(), /关掉页面也不会中断/);
   });
 });

@@ -1,5 +1,7 @@
 node_modules/
 web/dist/
+/dist-client/
+/cmd/client/rsrc_windows_*.syso
 *.har
 *.sqlite
 *.sqlite-*
