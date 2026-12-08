@@ -17,7 +17,7 @@
 - 不想安装的话，下载 `TougeMom-版本号-windows-amd64.exe` 直接运行。电脑缺少 WebView2 时，它会提示你下载。
 - 卸载：在“设置 → 应用”里找到“头歌妈妈”。你的设置和作业记录会保留下来，不需要的话删掉 `%AppData%\TougeMom`。
 
-### macOS 12 或更新（Intel 和 Apple 芯片通用）
+### macOS 13 或更新（Intel 和 Apple 芯片通用）
 
 打开 `TougeMom-版本号-macos.dmg`，把“头歌妈妈”拖进“应用程序”。
 
@@ -44,7 +44,7 @@ xattr -dr com.apple.quarantine "/Applications/头歌妈妈.app"
 
 ## 从源码运行
 
-需要 Go 1.26+ 和 Node.js 25+；macOS 还需要 Xcode 命令行工具（`xcode-select --install`）。
+需要 Go 1.27+ 和 Node.js 25+；macOS 还需要 Xcode 命令行工具（`xcode-select --install`）。
 
 ```bash
 npm ci --ignore-scripts

@@ -91,7 +91,11 @@ jobs:
   macos:
     name: macOS 安装包
     if: github.event_name != 'pull_request'
-    runs-on: macos-latest
+    # Apple silicon runners were short (jobs went unassigned twice on
+    # 2026-12-08), so this builds on Intel. package.sh cross-builds the
+    # Apple silicon half and joins both, so the dmg is the same either way.
+    # GitHub keeps Intel macOS runners until August 2027.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7

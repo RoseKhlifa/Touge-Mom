@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the macOS client into desktop/bin: TougeMom-<version>-macos.dmg with
 # 头歌妈妈.app, one universal program for Apple silicon and Intel Macs running
-# macOS 12 or later. Run on a Mac with Go, Node.js, the Xcode command line
+# macOS 13 or later. Run on a Mac with Go, Node.js, the Xcode command line
 # tools and the Wails CLI:
 #
 #   go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
@@ -24,9 +24,9 @@ trap 'rm -rf "$work"' EXIT
 wails3 generate icons -input "$root/web/assets/brand-logo.png" \
   -macfilename "$work/icons.icns" -windowsfilename "$work/icon.ico"
 
-# Go 1.26 programs need macOS 12 or later.
-export GOOS=darwin CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET=12.0
-export CGO_CFLAGS=-mmacosx-version-min=12.0 CGO_LDFLAGS=-mmacosx-version-min=12.0
+# Go 1.27 programs need macOS 13 or later.
+export GOOS=darwin CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET=13.0
+export CGO_CFLAGS=-mmacosx-version-min=13.0 CGO_LDFLAGS=-mmacosx-version-min=13.0
 for arch in arm64 amd64; do
   GOARCH="$arch" go -C "$desktop" build -tags production,bundle -trimpath -buildvcs=false \
     -ldflags "-s -w -X educoder-cli.Commit=$commit" -o "$work/TougeMom-$arch" .

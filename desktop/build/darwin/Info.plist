@@ -30,7 +30,7 @@
     <key>CFBundleGetInfoString</key>
     <string>https://github.com/RoseKhlifa/Touge-Mom</string>
     <key>LSMinimumSystemVersion</key>
-    <string>12.0</string>
+    <string>13.0</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.education</string>
     <key>NSHighResolutionCapable</key>

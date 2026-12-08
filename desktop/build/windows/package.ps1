@@ -1,7 +1,7 @@
 ﻿# Builds the Windows client into desktop/bin:
 #   TougeMom-<version>-windows-setup.exe  installer for x64 and ARM64 Windows 10 and 11
 #   TougeMom-<version>-windows-amd64.exe  the same program, run without installing
-# Needs Go 1.26, Node.js, NSIS 3 and the Wails CLI:
+# Needs Go 1.27, Node.js, NSIS 3 and the Wails CLI:
 #
 #   go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
 #   pwsh desktop/build/windows/package.ps1
