@@ -1,0 +1,19 @@
+//go:build !production
+
+package main
+
+import (
+	"os"
+	"strconv"
+)
+
+// browserArgs lets a development build open the window's page to Chrome
+// DevTools Protocol clients: set TOUGEMOM_DEVTOOLS_PORT, for example to 9222.
+// Packages are built with -tags production and never accept this.
+func browserArgs() []string {
+	port, err := strconv.Atoi(os.Getenv("TOUGEMOM_DEVTOOLS_PORT"))
+	if err != nil || port <= 0 || port > 65535 {
+		return nil
+	}
+	return []string{"--remote-debugging-port=" + strconv.Itoa(port)}
+}

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 头歌妈妈.app. package.sh copies this into the bundle and sets both
+     versions from VERSION. Chinese is the bundle's language, so the menus and
+     dialogs macOS draws for the page are in Chinese too. -->
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh_CN</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>zh_CN</string>
+    </array>
+    <key>CFBundleName</key>
+    <string>头歌妈妈</string>
+    <key>CFBundleDisplayName</key>
+    <string>头歌妈妈</string>
+    <key>CFBundleExecutable</key>
+    <string>TougeMom</string>
+    <key>CFBundleIconFile</key>
+    <string>icons</string>
+    <key>CFBundleIdentifier</key>
+    <string>mom.touge.client</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>0.0.0</string>
+    <key>CFBundleGetInfoString</key>
+    <string>https://github.com/RoseKhlifa/Touge-Mom</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>12.0</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.education</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSHumanReadableCopyright</key>
+    <string>GPL-3.0</string>
+</dict>
+</plist>

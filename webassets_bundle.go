@@ -8,7 +8,8 @@ import (
 )
 
 // The packaged desktop client carries its interface: build web/ first
-// (npm run build), then go build -tags bundle ./cmd/client.
+// (npm run build); the package scripts in desktop/build build the client
+// with -tags bundle.
 //
 //go:embed web/index.html web/styles.css web/assets/brand-logo.png web/dist/*.js web/fonts
 var bundledWeb embed.FS

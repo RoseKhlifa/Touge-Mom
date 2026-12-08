@@ -1,7 +1,8 @@
 node_modules/
 web/dist/
-/dist-client/
-/cmd/client/rsrc_windows_*.syso
+/desktop/bin/
+/desktop/*.syso
+/desktop/build/windows/nsis/MicrosoftEdgeWebview2Setup.exe
 *.har
 *.sqlite
 *.sqlite-*

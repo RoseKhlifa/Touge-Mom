@@ -10,10 +10,12 @@
 
 ### Windows 10、11
 
-下载 `TougeMom-版本号-windows-amd64.exe`（ARM 电脑用 `arm64` 那个），双击运行，不用安装。
+下载 `TougeMom-版本号-windows-setup.exe`，双击安装。x64 和 ARM 电脑都用这一个；只装给当前用户，不需要管理员权限。装好后开始菜单和桌面上会有“头歌妈妈”。
 
 - 安装包还没有代码签名，Windows 可能提示“Windows 已保护你的电脑”：点“更多信息”，再点“仍要运行”。
-- 窗口用的是系统自带的 Microsoft Edge WebView2。极少数电脑没有它，这时程序会改用浏览器打开，并给出 WebView2 的下载地址。
+- 窗口用微软的 WebView2 显示。Windows 11 自带；少数 Windows 10 电脑没有，安装程序会自动装上。
+- 不想安装的话，下载 `TougeMom-版本号-windows-amd64.exe` 直接运行。电脑缺少 WebView2 时，它会提示你下载。
+- 卸载：在“设置 → 应用”里找到“头歌妈妈”。你的设置和作业记录会保留下来，不需要的话删掉 `%AppData%\TougeMom`。
 
 ### macOS 12 或更新（Intel 和 Apple 芯片通用）
 
@@ -38,27 +40,29 @@ xattr -dr com.apple.quarantine "/Applications/头歌妈妈.app"
 - 程序开着的时候作业会一直做下去。关闭窗口会停止正在做的作业，关之前会先问你。
 - 数据保存在用户配置目录下的 `TougeMom` 文件夹：Windows 是 `%AppData%\TougeMom`，macOS 是 `~/Library/Application Support/TougeMom`。运行日志是其中的 `client.log`。
 - API key 保存在系统钥匙串里（Windows 凭据管理器、macOS 钥匙串）。
-- 程序只监听本机地址 127.0.0.1:11455，并拒绝其他网站发来的请求。
+- 程序不在网络上监听任何端口：窗口和服务在同一个程序里直接通信。
 
 ## 从源码运行
 
-需要 Go 1.25+ 和 Node.js 25+；macOS 还需要 Xcode 命令行工具（`xcode-select --install`）。
+需要 Go 1.26+ 和 Node.js 25+；macOS 还需要 Xcode 命令行工具（`xcode-select --install`）。
 
 ```bash
 npm ci --ignore-scripts
 npm run build
-go run ./cmd/client
+cd desktop
+go run .
 ```
 
-会打开一个独立窗口。加 `-ui browser` 改用默认浏览器，加 `-ui none` 只启动服务。
+窗口用 [Wails v3](https://v3.wails.io) 搭建：Windows 上是 WebView2，macOS 上是 WKWebView。加 `-data 目录` 可以换一个数据目录试用。
 
-自己打安装包，结果在 `dist-client/`：
+自己打安装包要先装 Wails 命令行，Windows 还要装 [NSIS 3](https://nsis.sourceforge.io/Download)。结果在 `desktop/bin/`：
 
 ```bash
+go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
 # Windows（PowerShell）
-pwsh packaging/windows/build.ps1
+pwsh desktop/build/windows/package.ps1
 # macOS
-bash packaging/macos/build.sh
+bash desktop/build/darwin/package.sh
 ```
 
 ## 仓库内容
@@ -70,8 +74,8 @@ bash packaging/macos/build.sh
 | `internal/questionbank` | 本地题库引擎（SQLite） |
 | `internal/taskservice`、`internal/jobs` | 整份作业、整门课程的调度和进度 |
 | `internal/web`、`web/` | 本地服务接口和界面 |
-| `internal/localapp`、`cmd/client` | 在自己电脑上运行的单用户版、本机设置和独立窗口 |
-| `packaging/` | Windows、macOS 安装包的打包脚本 |
+| `internal/localapp` | 在自己电脑上运行的单用户版和本机设置 |
+| `desktop/` | 桌面客户端：Wails 窗口，Windows、macOS 的打包脚本（单独的 Go 模块） |
 | `cmd/educoder` | 命令行工具 |
 | `docs/` | 头歌各类题型的协议说明 |
 
@@ -91,6 +95,10 @@ go test ./...
 npm ci --ignore-scripts
 npm test
 npm run typecheck
+
+cd desktop
+go vet ./...
+go test ./...
 ```
 
 命令行工具：

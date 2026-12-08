@@ -1,7 +1,8 @@
 // Package localapp is the single-user service of the open-source desktop
 // client: the default build of internal/web, with the job system and the
 // question bank in the student's own data directory, and the model key the
-// student enters in the settings page, kept in the system keychain.
+// student enters in the settings page, kept in the system keychain. It serves
+// the client's own window in process; nothing listens on the network.
 package localapp
 
 import (
@@ -10,7 +11,6 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -35,13 +35,9 @@ type Options struct {
 	// StaticFS, when set, replaces StaticDir: the packaged client embeds the
 	// interface.
 	StaticFS fs.FS
-	// OpenURL shows an outside web page in the system browser. The window the
-	// client opens cannot follow links that leave this service itself.
+	// OpenURL shows an outside web page in the system browser; the window
+	// shows only this service.
 	OpenURL func(string) error
-	// Addr is the host:port the service is reached on. Requests naming any
-	// other host are refused, which stops DNS rebinding from a web page. Empty
-	// accepts any host (an in-process window, no network listener).
-	Addr string
 	// Secrets stores the model key. Nil selects the system keychain.
 	Secrets Secrets
 }
@@ -63,9 +59,9 @@ const modelKeySecret = "model-api-key"
 type App struct {
 	server  *web.Server
 	runtime *web.JobRuntime
+	window  *window
 	secrets Secrets
 	dir     string
-	hosts   map[string]bool
 	openURL func(string) error
 
 	mu       sync.Mutex
@@ -99,7 +95,6 @@ func Open(opts Options) (*App, error) {
 		return nil, errors.New("读取钥匙串失败")
 	}
 	cfg := web.DefaultConfig()
-	cfg.HTTPAddr = opts.Addr
 	cfg.StaticDir = opts.StaticDir
 	cfg.StaticFS = opts.StaticFS
 	cfg.DataDir = dir
@@ -122,14 +117,7 @@ func Open(opts Options) (*App, error) {
 	server := web.NewServer(cfg)
 	server.AttachJobs(runtime)
 	app := &App{server: server, runtime: runtime, secrets: secrets, dir: dir, openURL: opts.OpenURL, settings: saved, modelKey: key}
-	if opts.Addr != "" {
-		host, port, err := net.SplitHostPort(opts.Addr)
-		if err != nil {
-			_ = runtime.Close(context.Background())
-			return nil, errors.New("监听地址无效")
-		}
-		app.hosts = map[string]bool{net.JoinHostPort(host, port): true, net.JoinHostPort("localhost", port): true}
-	}
+	app.window = newWindow(http.HandlerFunc(app.route))
 	return app, nil
 }
 
@@ -161,11 +149,10 @@ func (a *App) Close(ctx context.Context) error { return a.runtime.Close(ctx) }
 // would stop.
 func (a *App) Busy() bool { return a.runtime.ActiveAnswers() > 0 }
 
-func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if a.hosts != nil && !a.hosts[strings.ToLower(r.Host)] {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
+// ServeHTTP answers a request of the client's window; see window.
+func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) { a.window.ServeHTTP(w, r) }
+
+func (a *App) route(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/api/local" || strings.HasPrefix(r.URL.Path, "/api/local/") {
 		a.handleLocal(w, r)
 		return
@@ -175,18 +162,6 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleLocal(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	// The page and this API share one origin; anything else is refused.
-	if origin := r.Header.Get("Origin"); origin != "" {
-		parsed, err := url.Parse(origin)
-		if err != nil || !strings.EqualFold(parsed.Host, r.Host) {
-			writeError(w, http.StatusForbidden, "ORIGIN_NOT_ALLOWED", "请求来源不匹配")
-			return
-		}
-	}
-	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
-		writeError(w, http.StatusForbidden, "ORIGIN_NOT_ALLOWED", "请求来源不匹配")
-		return
-	}
 	if r.Method == http.MethodPost && !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
 		writeError(w, http.StatusUnsupportedMediaType, "INVALID_REQUEST", "请求格式无效")
 		return

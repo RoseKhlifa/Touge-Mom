@@ -17,6 +17,11 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # The Wails CLI makes the program's resources and the installer's WebView2
+  # bootstrapper; keep it at the version in desktop/go.mod.
+  WAILS_VERSION: v3.1.0
+
 jobs:
   test:
     name: 测试
@@ -25,7 +30,10 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.25.x'
+          go-version-file: desktop/go.mod
+          cache-dependency-path: |
+            go.sum
+            desktop/go.sum
       - uses: actions/setup-node@v7
         with:
           node-version: 25
@@ -34,29 +42,49 @@ jobs:
       - run: npm run typecheck
       - run: go vet ./...
       - run: go test ./...
+      # The packaged client embeds web/dist, which npm test built. Windows needs
+      # no cgo; Wails' cgo-free macOS backend type-checks the macOS files.
+      - name: 桌面端检查
+        working-directory: desktop
+        run: |
+          GOOS=windows go vet ./...
+          GOOS=windows go vet -tags production,bundle ./...
+          GOOS=darwin CGO_ENABLED=0 go vet -tags purego,production,bundle ./...
 
   windows:
-    name: Windows 安装包 (${{ matrix.arch }})
+    name: Windows 安装包
     if: github.event_name != 'pull_request'
     runs-on: windows-latest
-    strategy:
-      matrix:
-        arch: [amd64, arm64]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.25.x'
+          go-version-file: desktop/go.mod
+          cache-dependency-path: |
+            go.sum
+            desktop/go.sum
       - uses: actions/setup-node@v7
         with:
           node-version: 25
+      - name: 准备工具
+        shell: pwsh
+        run: |
+          go install github.com/wailsapp/wails/v3/cmd/wails3@${{ env.WAILS_VERSION }}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and
+              -not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis --yes --no-progress
+          }
+      - name: 测试
+        working-directory: desktop
+        run: go test ./...
       - name: 打包
         shell: pwsh
-        run: ./packaging/windows/build.ps1 -Arch ${{ matrix.arch }}
+        run: ./desktop/build/windows/package.ps1
       - uses: actions/upload-artifact@v7
         with:
-          name: TougeMom-windows-${{ matrix.arch }}
-          path: dist-client/*.exe
+          name: TougeMom-windows
+          path: desktop/bin/TougeMom-*.exe
           if-no-files-found: error
           retention-days: 14
 
@@ -68,16 +96,26 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.25.x'
+          go-version-file: desktop/go.mod
+          cache-dependency-path: |
+            go.sum
+            desktop/go.sum
       - uses: actions/setup-node@v7
         with:
           node-version: 25
+      - name: 准备工具
+        run: go install github.com/wailsapp/wails/v3/cmd/wails3@${{ env.WAILS_VERSION }}
+      - name: 测试
+        working-directory: desktop
+        run: |
+          go vet ./...
+          go test ./...
       - name: 打包
-        run: bash packaging/macos/build.sh
+        run: bash desktop/build/darwin/package.sh
       - uses: actions/upload-artifact@v7
         with:
           name: TougeMom-macos
-          path: dist-client/*.dmg
+          path: desktop/bin/TougeMom-*.dmg
           if-no-files-found: error
           retention-days: 14
 
@@ -100,4 +138,4 @@ jobs:
           gh release create "$GITHUB_REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" --draft \
             --title "头歌妈妈 ${GITHUB_REF_NAME#v}" \
-            --notes "安装和第一次打开的方法见 README。安装包没有代码签名：Windows 会提示“Windows 已保护你的电脑”，macOS 要在“隐私与安全性”里允许打开。"
+            --notes "Windows 下载 setup.exe 安装（不想安装的话用 windows-amd64.exe 直接运行），macOS 下载 dmg。第一次打开的方法见 README：安装包没有代码签名，Windows 会提示“Windows 已保护你的电脑”，macOS 要在“隐私与安全性”里允许打开。"

@@ -12,7 +12,9 @@ import (
 	"testing"
 )
 
-const testAddr = "127.0.0.1:11455"
+// testHost is the host Wails gives the window on Windows; on macOS the page
+// is wails://localhost.
+const testHost = "wails.localhost"
 
 func openTest(t *testing.T, dir string, secrets Secrets) *App {
 	t.Helper()
@@ -20,7 +22,7 @@ func openTest(t *testing.T, dir string, secrets Secrets) *App {
 	if err := os.WriteFile(filepath.Join(static, "index.html"), []byte("<!doctype html><div id=app></div>"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	app, err := Open(Options{DataDir: dir, StaticDir: static, Addr: testAddr, Secrets: secrets})
+	app, err := Open(Options{DataDir: dir, StaticDir: static, Secrets: secrets})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +39,7 @@ type response struct {
 
 func call(t *testing.T, app *App, method, path, body string, headers map[string]string) response {
 	t.Helper()
-	req := httptest.NewRequest(method, "http://"+testAddr+path, strings.NewReader(body))
+	req := httptest.NewRequest(method, "http://"+testHost+path, strings.NewReader(body))
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -136,19 +138,15 @@ func TestSettingsRejectBadInput(t *testing.T) {
 	}
 }
 
-func TestLocalAPIRefusesOtherHostsAndOrigins(t *testing.T) {
+func TestWindowRefusesOtherOrigins(t *testing.T) {
 	app := openTest(t, t.TempDir(), NewMemorySecrets())
-	if r := call(t, app, http.MethodGet, "/api/local/settings", "", map[string]string{"Host": "rebind.example:11455"}); r.Status != http.StatusForbidden {
-		t.Fatalf("other host: %d", r.Status)
+	for _, path := range []string{"/api/local/settings", "/api/auth/logout"} {
+		if r := call(t, app, http.MethodPost, path, `{"upload_answers":false}`, map[string]string{"Origin": "https://evil.example"}); r.Status != http.StatusForbidden || r.Error == nil || r.Error.Code != "ORIGIN_NOT_ALLOWED" {
+			t.Fatalf("%s from another origin: %d %s", path, r.Status, r.Body)
+		}
 	}
-	if r := call(t, app, http.MethodGet, "/", "", map[string]string{"Host": "rebind.example:11455"}); r.Status != http.StatusForbidden {
-		t.Fatalf("other host page: %d", r.Status)
-	}
-	if r := call(t, app, http.MethodGet, "/api/local/settings", "", map[string]string{"Host": "localhost:11455"}); r.Status != http.StatusOK {
-		t.Fatalf("localhost: %d", r.Status)
-	}
-	if r := call(t, app, http.MethodPost, "/api/local/settings", `{"upload_answers":false}`, map[string]string{"Origin": "https://evil.example"}); r.Status != http.StatusForbidden {
-		t.Fatalf("cross origin: %d", r.Status)
+	if r := call(t, app, http.MethodPost, "/api/local/settings", `{"upload_answers":false}`, map[string]string{"Origin": "http://localhost"}); r.Status != http.StatusForbidden {
+		t.Fatalf("another host: %d", r.Status)
 	}
 	if r := call(t, app, http.MethodPost, "/api/local/settings", `{"upload_answers":false}`, map[string]string{"Sec-Fetch-Site": "cross-site"}); r.Status != http.StatusForbidden {
 		t.Fatalf("cross site: %d", r.Status)
@@ -156,11 +154,20 @@ func TestLocalAPIRefusesOtherHostsAndOrigins(t *testing.T) {
 	if r := call(t, app, http.MethodPost, "/api/local/settings", `{"upload_answers":false}`, map[string]string{"Content-Type": "application/x-www-form-urlencoded"}); r.Status != http.StatusUnsupportedMediaType {
 		t.Fatalf("form post: %d", r.Status)
 	}
-	if r := call(t, app, http.MethodPost, "/api/local/settings", `{"upload_answers":false}`, map[string]string{"Origin": "http://" + testAddr}); r.Status != http.StatusOK {
-		t.Fatalf("same origin: %d %s", r.Status, r.Body)
+	if r := call(t, app, http.MethodPost, "/api/local/settings", `{"upload_answers":false}`, map[string]string{"Origin": "http://" + testHost}); r.Status != http.StatusOK {
+		t.Fatalf("window on Windows: %d %s", r.Status, r.Body)
 	}
 	if settingsOf(t, call(t, app, http.MethodGet, "/api/local/settings", "", nil)).UploadAnswers {
-		t.Fatal("same-origin update was not applied")
+		t.Fatal("the window's update was not applied")
+	}
+	// On macOS the page is wails://localhost, which the service alone would
+	// refuse as an origin.
+	mac := map[string]string{"Origin": "wails://localhost", "Host": "localhost"}
+	if r := call(t, app, http.MethodPost, "/api/local/settings", `{"upload_answers":true}`, mac); r.Status != http.StatusOK {
+		t.Fatalf("window on macOS: %d %s", r.Status, r.Body)
+	}
+	if r := call(t, app, http.MethodPost, "/api/auth/logout", `{}`, mac); r.Status != http.StatusOK {
+		t.Fatalf("service API from the macOS window: %d %s", r.Status, r.Body)
 	}
 }
 
@@ -205,7 +212,7 @@ func TestOpenShowsOnlyHTTPSPagesInTheBrowser(t *testing.T) {
 	app := openTest(t, t.TempDir(), NewMemorySecrets())
 	var opened []string
 	app.openURL = func(u string) error { opened = append(opened, u); return nil }
-	same := map[string]string{"Origin": "http://" + testAddr}
+	same := map[string]string{"Origin": "http://" + testHost}
 	good := "https://www.educoder.net/classrooms/abc123/common_homework/9000001/detail?tab=1"
 	if r := call(t, app, http.MethodPost, "/api/local/open", `{"url":"`+good+`"}`, same); r.Status != http.StatusOK {
 		t.Fatalf("open status=%d body=%s", r.Status, r.Body)
