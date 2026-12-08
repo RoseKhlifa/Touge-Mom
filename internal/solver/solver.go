@@ -616,7 +616,7 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 	state.RepairHistory = history
 	runtimeOnlyRejected := make(map[string]bool)
 	for _, c := range allCandidates {
-		if hadoopPrerequisiteOnlyRejection(c) || legacyRuntimeOnlyRejection(c) || snap.EditMode == "single_file" && (legacyFormalRuntimeOnlyRejection(c) || silentSelfTestOnlyRejection(c)) {
+		if runtimeOnlyRejection(c, snap.EditMode) {
 			runtimeOnlyRejected[c.FilesHash] = true
 		}
 	}
@@ -1602,6 +1602,20 @@ func formalRuntimeStartupFeedback(feedback string) bool {
 		}
 	}
 	return true
+}
+
+// StoredAnswerRank is the order in which a run tries the stored answers to a
+// problem whose snapshot has editMode, lowest first; ok is false for an answer
+// a run leaves out. The shared bank's server orders the hosted service's
+// answers by it.
+func StoredAnswerRank(c questionbank.Candidate, editMode string) (rank int, ok bool) {
+	return storedAnswerRank(c, runtimeOnlyRejection(c, editMode) || outputNoiseOnlyRejection(c))
+}
+
+// runtimeOnlyRejection reports a rejection caused by the environment rather
+// than the answer's code.
+func runtimeOnlyRejection(c questionbank.Candidate, editMode string) bool {
+	return hadoopPrerequisiteOnlyRejection(c) || legacyRuntimeOnlyRejection(c) || editMode == "single_file" && (legacyFormalRuntimeOnlyRejection(c) || silentSelfTestOnlyRejection(c))
 }
 
 // storedAnswerRank orders the stored answers for one problem, lowest first.
