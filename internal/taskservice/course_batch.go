@@ -189,6 +189,9 @@ func (s *Service) RunCourses(ctx context.Context, client *educoder.Client, req R
 	}
 	live = newCourseProgress(plan)
 	budget := serviceBudgetMicroUSD
+	if s.cfg.CourseBudgetMicroUSD > 0 {
+		budget = s.cfg.CourseBudgetMicroUSD
+	}
 	if req.BudgetMicroUSD > 0 && req.BudgetMicroUSD < budget {
 		budget = req.BudgetMicroUSD
 	}

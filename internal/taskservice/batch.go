@@ -662,6 +662,10 @@ func terminalBatchStatus(r *Result, e error) string {
 // source code and execution URLs are never copied into a public reason.
 func batchFailureReason(r *Result, err error) string {
 	if r != nil {
+		// A run that names its own reason, such as a spending limit, knows best.
+		if r.ReasonCode != "" {
+			return r.ReasonCode
+		}
 		switch r.Status {
 		case "public_contract_conflict", "context_unavailable", "generation_stalled", "needs_provider":
 			return r.Status

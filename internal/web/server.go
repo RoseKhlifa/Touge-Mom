@@ -75,6 +75,10 @@ type Config struct {
 	// whole-assignment jobs that quitting or a crash stopped (see
 	// resumeStoppedJobs). The desktop client sets it.
 	ResumeStoppedJobs bool
+	// SpendLimits keeps model spending within the limits the desktop client's
+	// student sets (JobRuntime.SetSpendLimits): every job carries a wallet,
+	// and the course jobs' built-in ceiling steps aside.
+	SpendLimits bool
 }
 
 func DefaultConfig() Config {

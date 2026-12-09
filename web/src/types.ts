@@ -339,6 +339,16 @@ export interface LocalSettings {
   rememberLogin: boolean;
   /** The shared answer bank (api.touge.mom) as the client last saw it. */
   cloud: LocalCloudState;
+  /** The model's spending limits and this month's spending. */
+  spending: LocalSpending;
+}
+/** Amounts are in fen (0.01 yuan), estimated from the model's prices. */
+export interface LocalSpending {
+  /** The most one task, and one calendar month, may spend; 0 is no limit. */
+  taskLimitFen: number;
+  monthLimitFen: number;
+  /** This month's spending so far, or null when it could not be read. */
+  monthSpentFen: number | null;
 }
 /**
  * How reopening the remembered sign-in went: nothing remembered, the window
@@ -364,6 +374,9 @@ export interface LocalSettingsUpdate {
   upload_answers?: boolean;
   first_run_acknowledged?: boolean;
   remember_login?: boolean;
+  /** Spending limits in fen; 0 is no limit. */
+  task_spend_limit_fen?: number;
+  month_spend_limit_fen?: number;
 }
 export interface ModelTestResult {
   ok: boolean;

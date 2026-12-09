@@ -25,6 +25,18 @@ type settings struct {
 	// RememberLoginOff stops keeping the sign-in between runs (see login.go),
 	// which is on by default.
 	RememberLoginOff bool `json:"remember_login_off,omitempty"`
+	// TaskSpendLimitFen is the most one job may spend on the model, in fen
+	// (see spending.go); zero is no limit. A file without it gets
+	// defaultTaskSpendLimitFen.
+	TaskSpendLimitFen int64 `json:"task_spend_limit_fen"`
+	// MonthSpendLimitFen is the most a calendar month may spend; zero is no
+	// limit, the default.
+	MonthSpendLimitFen int64 `json:"month_spend_limit_fen,omitempty"`
+}
+
+// defaultSettings are the choices before the student makes any.
+func defaultSettings() settings {
+	return settings{TaskSpendLimitFen: defaultTaskSpendLimitFen}
 }
 
 const settingsFile = "settings.json"
@@ -32,16 +44,23 @@ const settingsFile = "settings.json"
 func loadSettings(dir string) (settings, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, settingsFile))
 	if errors.Is(err, os.ErrNotExist) {
-		return settings{}, nil
+		return defaultSettings(), nil
 	}
 	if err != nil {
 		return settings{}, errors.New("读取设置失败")
 	}
-	var out settings
+	// Fields the file lacks keep their defaults.
+	out := defaultSettings()
 	if err := json.Unmarshal(raw, &out); err != nil {
 		// A damaged file must not stop the client; the defaults apply and the
 		// next save replaces it.
-		return settings{}, nil
+		return defaultSettings(), nil
+	}
+	if !validSpendLimit(out.TaskSpendLimitFen) {
+		out.TaskSpendLimitFen = defaultTaskSpendLimitFen
+	}
+	if !validSpendLimit(out.MonthSpendLimitFen) {
+		out.MonthSpendLimitFen = 0
 	}
 	if out.ModelBaseURL != "" && !validBaseURL(out.ModelBaseURL) {
 		out.ModelBaseURL = ""

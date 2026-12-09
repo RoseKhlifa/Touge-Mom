@@ -1876,6 +1876,19 @@ mark {
 .local-note.warn { background: var(--orange-soft); border: 1px solid var(--orange-line); color: var(--orange-ink); }
 .local-check { display: flex; gap: 10px; align-items: center; font-size: 15px; cursor: pointer; }
 .local-check input { width: 18px; height: 18px; accent-color: var(--red); }
+.local-limits { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin-top: 12px; }
+.local-limit { display: flex; align-items: center; gap: 8px; font-size: 15px; }
+.local-limit input {
+  width: 92px;
+  height: 40px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 9px;
+  background: var(--sheet);
+  padding: 0 10px;
+  font-size: 15px;
+  text-align: right;
+}
+.local-limit input::placeholder { color: var(--ink-3); text-align: right; }
 .local-first-run { margin: 10px 0 18px; padding-left: 20px; line-height: 1.9; color: var(--ink-2); }
 .local-key-note { margin-bottom: 14px; }
 @media (max-width: 640px) {

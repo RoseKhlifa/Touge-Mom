@@ -22,6 +22,7 @@ import (
 	"educoder-cli/internal/educoder"
 	"educoder-cli/internal/problem"
 	"educoder-cli/internal/questionbank"
+	"educoder-cli/internal/spend"
 )
 
 // Mode controls how far a run proceeds.
@@ -201,6 +202,9 @@ type Result struct {
 	SelfTests        []SelfTest  `json:"self_tests,omitempty"`
 	Evaluation       *Evaluation `json:"evaluation,omitempty"`
 	Progress         *Progress   `json:"progress,omitempty"`
+	// ReasonCode says why the run stopped where Status alone does not: a
+	// spending limit of the desktop client (spend.LimitError.Reason).
+	ReasonCode string `json:"reason_code,omitempty"`
 }
 
 // Store is implemented by questionbank.DB. It is kept as an interface to
@@ -839,6 +843,27 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 					return result, waitErr
 				}
 			}
+			// The desktop client's spending limits come on top of this run's own
+			// budget: the call reserves its estimate against the job's and the
+			// month's limit, and settles once the ledger records it.
+			hold, holdErr := spend.JobFrom(ctx).Reserve(ctx, estimate.CostMicroUSD)
+			if holdErr != nil {
+				var limit *spend.LimitError
+				if !errors.As(holdErr, &limit) {
+					result.Status = "budget_unavailable"
+					result.Diagnostics = append(result.Diagnostics, holdErr.Error())
+					state.Result = *result
+					_ = s.persist(ctx, result.RunID, state, result.Status, created)
+					return result, holdErr
+				}
+				result.Status, result.ReasonCode = "budget_exhausted", limit.Reason()
+				result.Diagnostics = append(result.Diagnostics, limit.Error())
+				state.Result = *result
+				_ = s.persist(ctx, result.RunID, state, result.Status, created)
+				return result, nil
+			}
+			// Any return before the settlement below releases the reservation.
+			defer hold.Settle(0, true)
 			stage(req, "generating", "正在生成或修复候选答案")
 			dispatched := false
 			gen, ge, billed := s.generateOnce(ctx, generationKey(providerReq), providerReq, func() error {
@@ -887,6 +912,14 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 				usageErr = s.store.RecordUsage(cleanup, questionbank.Usage{RunID: result.RunID, CandidateID: 0, Provider: "deepseek", Model: model, PricingVersion: priceVersion, InputTokens: gen.Usage.PromptTokens, CachedInputTokens: gen.Usage.CacheHitTokens, OutputTokens: gen.Usage.CompletionTokens, ReservedMicroUSD: estimate.CostMicroUSD, CostMicroUSD: gen.CostMicroUSD, Status: usageStatus, FinishReason: gen.FinishReason, LatencyMillis: gen.Duration.Milliseconds()})
 				cancel()
+			}
+			// The ledger has the call now, so what it cost replaces its
+			// reservation. A call another run sent for the same request cost
+			// this run nothing.
+			if billed {
+				hold.Settle(gen.CostMicroUSD, gen.CostKnown)
+			} else {
+				hold.Settle(0, true)
 			}
 			if usageErr != nil {
 				state.LastCandidate = &gen.Candidate

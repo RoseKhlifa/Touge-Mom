@@ -159,11 +159,14 @@ func Open(opts Options) (*App, error) {
 	// Jobs that quitting stopped carry on after the next sign-in, which the
 	// remembered sign-in makes at start.
 	cfg.ResumeStoppedJobs = true
+	// The student's spending limits (spending.go) govern the model's cost.
+	cfg.SpendLimits = true
 	runtime, err := web.NewJobRuntime(cfg)
 	if err != nil {
 		app.closeCloud()
 		return nil, err
 	}
+	runtime.SetSpendLimits(fenToMicroUSD(saved.TaskSpendLimitFen), fenToMicroUSD(saved.MonthSpendLimitFen))
 	// Only the key in the keychain counts; an environment variable does not.
 	if err := runtime.SetModel(key, saved.ModelBaseURL); err != nil {
 		_ = runtime.Close(context.Background())
@@ -311,6 +314,8 @@ type settingsView struct {
 	// RememberLogin is whether the sign-in is kept between runs: the setting
 	// is on and there is a keychain for its key.
 	RememberLogin bool `json:"remember_login"`
+	// Spending is the model's spending limits and this month's spending.
+	Spending spendingView `json:"spending"`
 	// Cloud is the shared answer bank's state; absent when it is turned off.
 	Cloud *cloudsync.State `json:"cloud,omitempty"`
 }
@@ -345,6 +350,9 @@ type settingsUpdate struct {
 	UploadAnswers        *bool   `json:"upload_answers"`
 	FirstRunAcknowledged *bool   `json:"first_run_acknowledged"`
 	RememberLogin        *bool   `json:"remember_login"`
+	// The spending limits in fen; zero is no limit.
+	TaskSpendLimitFen  *int64 `json:"task_spend_limit_fen"`
+	MonthSpendLimitFen *int64 `json:"month_spend_limit_fen"`
 }
 
 func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
@@ -388,6 +396,19 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 	if input.RememberLogin != nil {
 		next.RememberLoginOff = !*input.RememberLogin
 	}
+	for _, limit := range []struct {
+		value *int64
+		field *int64
+	}{{input.TaskSpendLimitFen, &next.TaskSpendLimitFen}, {input.MonthSpendLimitFen, &next.MonthSpendLimitFen}} {
+		if limit.value == nil {
+			continue
+		}
+		if !validSpendLimit(*limit.value) {
+			writeError(w, http.StatusBadRequest, "INVALID_SPEND_LIMIT", "花费上限无效：请填 0 到 10000 元之间的金额，空着表示不限")
+			return
+		}
+		*limit.field = *limit.value
+	}
 	modelChanged := key != a.modelKey || next.ModelBaseURL != a.settings.ModelBaseURL
 	// Switch the model first: if that fails nothing is saved. If saving then
 	// fails, switch back, so the page never shows a key the service does not use.
@@ -426,6 +447,7 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 	a.modelKey, a.settings = key, next
 	a.sharing.Store(!next.UploadAnswersOff)
 	a.remember.Store(!next.RememberLoginOff)
+	a.applySpendLimits(next)
 	if rememberChanged && next.RememberLoginOff {
 		a.forgetLogin()
 	} else if rememberChanged {
@@ -440,6 +462,7 @@ func (a *App) viewLocked() settingsView {
 		Model:         modelView{Configured: a.modelKey != "", KeyHint: keyHint(a.modelKey), BaseURL: a.settings.ModelBaseURL},
 		UploadAnswers: !a.settings.UploadAnswersOff, FirstRunAcknowledged: a.settings.FirstRunAcknowledged,
 		RememberLogin: !a.settings.RememberLoginOff && a.secrets.Kind() == "keychain",
+		Spending:      a.spending(a.settings),
 	}
 	if a.cloud != nil {
 		state := a.cloud.State()

@@ -12,6 +12,7 @@ import (
 	"educoder-cli/internal/problem"
 	"educoder-cli/internal/questionbank"
 	"educoder-cli/internal/solver"
+	"educoder-cli/internal/spend"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -43,6 +44,10 @@ type Config struct {
 	// HomeworkParallelism bounds how many homeworks of one course or all-course
 	// job run at once. Zero keeps the sequential order; at most 4.
 	HomeworkParallelism int
+	// CourseBudgetMicroUSD is the most one course or all-course job may spend
+	// on the model; zero is serviceBudgetMicroUSD. The desktop client lifts
+	// it: the student's own limits (internal/spend) govern there.
+	CourseBudgetMicroUSD int64
 	// Shared is the desktop client's shared answer bank; nil in the hosted
 	// service, whose own bank is the shared bank.
 	Shared Shared `json:"-"`
@@ -117,6 +122,9 @@ type Result struct {
 	MySQLArtifact    *educoder.MySQLArtifactResult `json:"mysql_artifact,omitempty"`
 	Diagnostics      []string                      `json:"diagnostics,omitempty"`
 	providerRetry    answer.AvailabilityRetry
+	// ReasonCode says why the run stopped where Status alone does not: a
+	// spending limit of the desktop client (spend.LimitError.Reason).
+	ReasonCode string `json:"reason_code,omitempty"`
 }
 type Service struct {
 	store            *questionbank.Store
@@ -340,7 +348,7 @@ func (s *Service) Run(ctx context.Context, client *educoder.Client, req Request,
 		if r == nil {
 			return optionalResult(nil, e)
 		}
-		return optionalResult(&Result{Status: r.Status, Kind: "programming", RunID: r.RunID, CandidateID: r.CandidateID, Source: r.Source, ModelCalls: r.ModelCalls, CostMicroUSD: r.CostMicroUSD, ReservedMicroUSD: r.ReservedMicroUSD, Programming: publicProgramming(r), Diagnostics: r.Diagnostics}, e)
+		return optionalResult(&Result{Status: r.Status, ReasonCode: r.ReasonCode, Kind: "programming", RunID: r.RunID, CandidateID: r.CandidateID, Source: r.Source, ModelCalls: r.ModelCalls, CostMicroUSD: r.CostMicroUSD, ReservedMicroUSD: r.ReservedMicroUSD, Programming: publicProgramming(r), Diagnostics: r.Diagnostics}, e)
 	case educoder.TaskKindChoice:
 		r, e := s.runObjective(ctx, client, req, func(phase, message string) { emit(phase, "objective", message) }, req.BudgetMicroUSD)
 		return optionalResult(r, e)
@@ -837,6 +845,18 @@ func (s *Service) runObjective(ctx context.Context, client *educoder.Client, req
 					return r, waitErr
 				}
 			}
+			// The desktop client's spending limits; see the programming solver.
+			hold, holdErr := spend.JobFrom(ctx).Reserve(ctx, estimate.CostMicroUSD)
+			if holdErr != nil {
+				var limit *spend.LimitError
+				if !errors.As(holdErr, &limit) {
+					r.Status = "budget_unavailable"
+					return r, holdErr
+				}
+				r.Status, r.ReasonCode = "budget_exhausted", limit.Reason()
+				return r, nil
+			}
+			defer hold.Settle(0, true)
 			emit("generating", "正在生成或修复客观题答案")
 			generated, e := s.provider.GenerateObjective(ctx, pr)
 			r.ModelCalls++
@@ -858,6 +878,7 @@ func (s *Service) runObjective(ctx context.Context, client *educoder.Client, req
 			}
 			usageErr := s.store.RecordUsage(usageCtx, questionbank.Usage{RunID: r.RunID, Provider: "deepseek", Model: generated.Model, PricingVersion: priceVersion, InputTokens: generated.Usage.PromptTokens, CachedInputTokens: generated.Usage.CacheHitTokens, OutputTokens: generated.Usage.CompletionTokens, ReservedMicroUSD: estimate.CostMicroUSD, CostMicroUSD: generated.CostMicroUSD, Status: status, FinishReason: generated.FinishReason, LatencyMillis: generated.Duration.Milliseconds()})
 			usageCancel()
+			hold.Settle(generated.CostMicroUSD, generated.CostKnown)
 			if usageErr != nil {
 				r.Status = "usage_persistence_failed"
 				return r, errors.Join(e, usageErr)

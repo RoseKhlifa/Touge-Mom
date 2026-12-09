@@ -15,6 +15,7 @@ import (
 	"educoder-cli/internal/educoder"
 	"educoder-cli/internal/questionbank"
 	"educoder-cli/internal/solver"
+	"educoder-cli/internal/spend"
 )
 
 type ExerciseRequest struct {
@@ -275,6 +276,18 @@ func (s *Service) runExercise(ctx context.Context, client exerciseProtocol, req 
 				return r, waitErr
 			}
 		}
+		// The desktop client's spending limits; see the programming solver.
+		hold, holdErr := spend.JobFrom(ctx).Reserve(ctx, estimate.CostMicroUSD)
+		if holdErr != nil {
+			var limit *spend.LimitError
+			if !errors.As(holdErr, &limit) {
+				r.Status = "budget_unavailable"
+				return r, holdErr
+			}
+			r.Status, r.ReasonCode = "budget_exhausted", limit.Reason()
+			return r, nil
+		}
+		defer hold.Settle(0, true)
 		r.ReservedMicroUSD += estimate.CostMicroUSD
 		r.ModelCalls++
 		if e := persist(); e != nil {
@@ -301,6 +314,7 @@ func (s *Service) runExercise(ctx context.Context, client exerciseProtocol, req 
 		durable, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		usageErr := s.store.RecordUsage(durable, questionbank.Usage{RunID: r.RunID, Provider: "deepseek", Model: generated.Model, PricingVersion: version, InputTokens: generated.Usage.PromptTokens, CachedInputTokens: generated.Usage.CacheHitTokens, OutputTokens: generated.Usage.CompletionTokens, ReservedMicroUSD: estimate.CostMicroUSD, CostMicroUSD: cost, Status: usageStatus, FinishReason: generated.FinishReason, LatencyMillis: generated.Duration.Milliseconds()})
 		cancel()
+		hold.Settle(generated.CostMicroUSD, generated.CostKnown)
 		if usageErr != nil {
 			r.Status = "usage_persistence_failed"
 			r.ReasonCode = "usage_persistence_failed"

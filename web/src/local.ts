@@ -1,7 +1,7 @@
 // The desktop client's own screens: the settings page, the first-run notice
 // and the reminder to add a model key. The hosted web version never shows
 // them; it has no /api/local endpoints.
-import type { LocalSettings, ModelTestResult } from './types.js';
+import type { LocalSettings, LocalSpending, ModelTestResult } from './types.js';
 import { escapeHtml as e, icon } from './ui.js';
 
 /** The client serves its page from this computer; touge.mom never does. */
@@ -10,7 +10,40 @@ export function isLocalHost(hostname: string): boolean {
   return host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1' || host.endsWith('.localhost');
 }
 
-export interface LocalSettingsUi { saving: boolean; testing: boolean; test: ModelTestResult | null; error: string }
+export interface LocalSettingsUi { saving: boolean; testing: boolean; test: ModelTestResult | null; error: string; limitError: string }
+
+/** yuan writes an amount in fen as yuan: whole yuan plainly, else to the fen. */
+export function yuan(fen: number): string {
+  return fen % 100 === 0 ? String(fen / 100) : (fen / 100).toFixed(2);
+}
+
+/** limitValue is a limit as its input shows it: empty for no limit. */
+export function limitValue(fen: number): string {
+  return fen > 0 ? yuan(fen) : '';
+}
+
+/**
+ * parseYuan reads a limit typed in yuan and returns it in fen: empty is no
+ * limit (0), otherwise 0 to 10000 yuan with at most two decimals. It returns
+ * null for anything else.
+ */
+export function parseYuan(raw: string): number | null {
+  const text = raw.trim().replace(/元$/, '').trim();
+  if (text === '') return 0;
+  const match = /^(\d{1,5})(?:\.(\d{1,2}))?$/.exec(text);
+  if (!match) return null;
+  const fen = Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0'));
+  return fen <= 1_000_000 ? fen : null;
+}
+
+/** One line about this month's spending for the settings page. */
+export function spendingText(s: LocalSpending): { text: string; warn: boolean } {
+  if (s.monthSpentFen === null) return { text: '暂时读不到本月的花费。', warn: false };
+  const spent = `本月已花约 ${yuan(s.monthSpentFen)} 元`;
+  if (s.monthLimitFen <= 0) return { text: `${spent}，每月不设上限。`, warn: false };
+  if (s.monthSpentFen >= s.monthLimitFen) return { text: `${spent}，已到每月上限 ${yuan(s.monthLimitFen)} 元：需要模型的关卡会停下，下个月或调高上限后恢复。`, warn: true };
+  return { text: `${spent}，每月上限 ${yuan(s.monthLimitFen)} 元。`, warn: false };
+}
 
 export function modelTestText(result: ModelTestResult): string {
   if (result.ok) {
@@ -37,7 +70,7 @@ export function cloudStateText(s: LocalSettings): { text: string; warn: boolean 
 }
 
 export function renderLocalSettings(s: LocalSettings, ui: LocalSettingsUi): string {
-  const model = s.model, cloud = cloudStateText(s);
+  const model = s.model, cloud = cloudStateText(s), spending = spendingText(s.spending);
   const status = model.configured
     ? `<span class="state done">${icon('tick')}已填写 ${e(model.keyHint)}</span>`
     : `<span class="state run">${icon('bang')}还没有填写</span>`;
@@ -54,6 +87,18 @@ export function renderLocalSettings(s: LocalSettings, ui: LocalSettingsUi): stri
     <div class="local-actions"><button class="btn" type="button" data-action="local-test-model" ${!model.configured || ui.testing ? 'disabled' : ''}>${ui.testing ? '正在测试…' : '测试连接'}</button>${model.configured ? `<button class="btn ghost" type="button" data-action="local-clear-key" ${ui.saving ? 'disabled' : ''}>清除 key</button>` : ''}</div>
     ${ui.test ? `<p class="local-note ${ui.test.ok ? 'ok' : 'warn'}" role="status">${e(modelTestText(ui.test))}</p>` : ''}
     ${ui.error ? `<p class="local-note warn" role="alert">${e(ui.error)}</p>` : ''}
+  </section>
+  <section class="card local-settings" aria-labelledby="local-spend-title">
+    <h2 id="local-spend-title">花费上限</h2>
+    <p>只管调用模型的花费，云端题库有答案的关卡不花钱。到了上限，需要模型的关卡会停下，其余的照常做完。</p>
+    <p class="local-note ${spending.warn ? 'warn' : 'ok'}" role="status">${e(spending.text)}</p>
+    <div class="local-limits">
+      <label class="local-limit"><span>每次任务最多花</span><input id="local-task-limit" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value="${e(limitValue(s.spending.taskLimitFen))}" placeholder="不限"><span>元</span></label>
+      <label class="local-limit"><span>每月最多花</span><input id="local-month-limit" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value="${e(limitValue(s.spending.monthLimitFen))}" placeholder="不限"><span>元</span></label>
+      <button class="btn" type="button" data-action="local-save-limits" ${ui.saving ? 'disabled' : ''}>保存</button>
+    </div>
+    <p class="subtext">空着表示不限。金额是按用量估算的，实际扣多少以模型平台的账单为准。</p>
+    ${ui.limitError ? `<p class="local-note warn" role="alert">${e(ui.limitError)}</p>` : ''}
   </section>
   <section class="card local-settings" aria-labelledby="local-login-title">
     <h2 id="local-login-title">登录</h2>

@@ -155,6 +155,10 @@ var consumerReasonCodes = map[string]string{
 	"unsupported_multifile": "unsupported", "unsupported_question_kind": "unsupported",
 	"task_identity_mismatch": "unsupported",
 
+	// The desktop client's student set these limits; a higher limit, or the
+	// next month, lets the rest run.
+	"spend_limit_task": "spend_limit_task", "spend_limit_month": "spend_limit_month",
+
 	"budget_exhausted": "quota_reached", "budget_unavailable": "quota_reached",
 	"course_limit": "quota_reached", "homework_limit": "quota_reached",
 	"time_limit": "quota_reached", "deadline_exceeded": "quota_reached", "context_deadline_exceeded": "quota_reached",

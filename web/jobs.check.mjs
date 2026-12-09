@@ -219,6 +219,18 @@ await test('consumer completion progress shows one current arrangement per origi
     assert.doesNotMatch(notes, /栈的基本操作|进制转换|括号匹配/);
     assert.doesNotMatch(sheet, /当次/, 'consumer output must not carry the 当次 bookkeeping prefix');
   });
+  await t.test('a level a spending limit stopped says which limit and how to go on', () => {
+    const levels = [
+      { position: 1, title: '栈的基本操作', status: 'completed' },
+      { position: 2, title: '队列的基本操作', status: 'needs_service', reason: 'spend_limit_month' },
+      { position: 3, title: '进制转换', status: 'needs_service', reason: 'spend_limit_task' },
+    ];
+    const live = job('spend-limits', 1, { status: 'running', result: { total_homeworks: 1, completed_homeworks: 0, homeworks: [{ title: '栈与队列应用', status: 'processing', total_levels: 3, completed_levels: 1, levels }] } });
+    const sheet = renderServiceDetail(live, courses);
+    assert.match(sheet, /本月的模型花费到了你设的上限；在设置里调高上限，或者下个月再执行，会接着做/);
+    assert.match(sheet, /这次任务的模型花费到了你设的上限；再执行一次会接着做/);
+    assert.doesNotMatch(sheet, /这部分要人工核对/);
+  });
   await t.test('the 全部完成 seal appears only when every assignment of a task passed', () => {
     const rows = count => Array.from({ length: count }, (_, index) => ({ title: `作业 ${index + 1}`, status: 'completed' }));
     const done = job('all-done', 1, { status: 'succeeded', result: { service_status: 'completed', total_homeworks: 3, completed_homeworks: 3, homeworks: rows(3) } });

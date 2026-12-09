@@ -2026,6 +2026,51 @@ await test('desktop client settings page', async t => {
     assert.doesNotMatch(page.html(), /id="view-login"/);
     assert.match(page.html(), /课堂甲/);
   });
+  await t.test('spending limits are typed in yuan, saved in fen and say what this month cost', async () => {
+    const posts = [];
+    let current = localSettings({ first_run_acknowledged: true, model: { configured: true, key_hint: 'sk-…abcd' }, spending: { task_limit_fen: 1500, month_limit_fen: 0, month_spent_fen: 37 } });
+    const page = await app({
+      '/api/local/settings': options => {
+        if (options?.method === 'POST') {
+          const body = JSON.parse(options.body); posts.push(body);
+          current = { ...current, spending: { ...current.spending, task_limit_fen: body.task_spend_limit_fen, month_limit_fen: body.month_spend_limit_fen } };
+        }
+        return ok(current);
+      },
+    }, { hostname: '127.0.0.1' });
+    page.get('[data-nav="settings"]').dispatch('click'); await settle();
+    assert.match(page.html(), /花费上限/);
+    assert.match(page.html(), /云端题库有答案的关卡不花钱/);
+    assert.match(page.html(), /本月已花约 0\.37 元，每月不设上限/);
+    assert.equal(page.get('#local-task-limit').value, '15');
+    assert.equal(page.get('#local-month-limit').value, '');
+    // Empty is no limit; decimals and a trailing 元 are fine.
+    page.get('#local-task-limit').value = ' ';
+    page.get('#local-month-limit').value = '20.5元';
+    page.get('[data-action="local-save-limits"]').dispatch('click'); await settle();
+    assert.deepEqual(posts.at(-1), { task_spend_limit_fen: 0, month_spend_limit_fen: 2050 });
+    assert.equal(page.get('#local-task-limit').value, '');
+    assert.equal(page.get('#local-month-limit').value, '20.50');
+    assert.match(page.html(), /本月已花约 0\.37 元，每月上限 20\.50 元/);
+    // Anything else stays on the page with a reason, in the limits' own card.
+    const sent = posts.length;
+    for (const typed of ['-3', '1.234', '10001', '十五']) {
+      page.get('#local-task-limit').value = typed;
+      page.get('[data-action="local-save-limits"]').dispatch('click'); await settle();
+      assert.equal(posts.length, sent, `${typed} was sent`);
+      assert.match(page.html(), /请填 0 到 10000 之间的金额/);
+      assert.equal(page.get('#local-task-limit').value, typed, 'the typed value is kept');
+    }
+    const card = page.html().match(/id="local-spend-title"[\s\S]*?<\/section>/)?.[0] ?? '';
+    assert.match(card, /请填 0 到 10000 之间的金额/);
+    // At the month's limit the page says what stops and when it comes back.
+    current = { ...current, spending: { ...current.spending, month_spent_fen: 2013 } };
+    page.get('#local-task-limit').value = '15'; page.get('#local-month-limit').value = '20';
+    page.get('[data-action="local-save-limits"]').dispatch('click'); await settle();
+    assert.deepEqual(posts.at(-1), { task_spend_limit_fen: 1500, month_spend_limit_fen: 2000 });
+    assert.doesNotMatch(page.html(), /请填 0 到 10000 之间的金额/);
+    assert.match(page.html(), /local-note warn" role="status">本月已花约 20\.13 元，已到每月上限 20 元：需要模型的关卡会停下/);
+  });
   await t.test('remembering the sign-in is a setting, and needs the system keychain', async () => {
     const posts = [];
     let current = localSettings({ first_run_acknowledged: true, remember_login: true });

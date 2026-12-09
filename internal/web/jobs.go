@@ -20,6 +20,7 @@ import (
 	"educoder-cli/internal/jobs"
 	"educoder-cli/internal/questionbank"
 	"educoder-cli/internal/solver"
+	"educoder-cli/internal/spend"
 	"educoder-cli/internal/taskservice"
 )
 
@@ -35,6 +36,40 @@ type JobRuntime struct {
 	// model is replaced as a whole when the desktop client's student changes
 	// their key (SetModel). A job keeps the service it started with.
 	model atomic.Pointer[runtimeModel]
+	// spending holds the student's spending limits (Config.SpendLimits); nil
+	// in the hosted service.
+	spending *spend.Month
+}
+
+// unlimitedCourseBudgetMicroUSD replaces the course jobs' built-in ceiling
+// when the student's own limits govern ($1000: no job comes near it).
+const unlimitedCourseBudgetMicroUSD = 1_000_000_000
+
+// SetSpendLimits sets the student's limits in micro-USD, zero for none: what
+// one job and what the calendar month may spend on the model. Jobs under way
+// keep their own limit; the month's applies to their next call. Without
+// Config.SpendLimits it does nothing.
+func (r *JobRuntime) SetSpendLimits(task, month int64) {
+	if r.spending != nil {
+		r.spending.SetLimits(task, month)
+	}
+}
+
+// jobContext gives a job its wallet when the student's limits govern: its
+// model calls draw on the task limit in force as it starts and on the month's.
+func (r *JobRuntime) jobContext(ctx context.Context) context.Context {
+	if r.spending == nil {
+		return ctx
+	}
+	return spend.WithJob(ctx, r.spending.Start())
+}
+
+// Spending reads this month's model spending and the limits.
+func (r *JobRuntime) Spending(ctx context.Context) (spend.Summary, error) {
+	if r.spending == nil {
+		return spend.Summary{}, errors.New("spending limits are off")
+	}
+	return r.spending.Summary(ctx)
 }
 
 type runtimeModel struct {
@@ -206,7 +241,11 @@ func NewJobRuntime(cfg Config) (*JobRuntime, error) {
 	if err != nil {
 		return nil, errors.New("open question bank failed")
 	}
-	base := taskservice.New(bank, nil, taskservice.Config{ModelConcurrency: cfg.ModelConcurrency, Timeout: cfg.JobTimeout, DisableLegacyIndependentReview: true, HomeworkParallelism: cfg.HomeworkParallelism, EnableProFreshSolve: cfg.ProFreshSolve, Shared: cfg.Shared})
+	serviceConfig := taskservice.Config{ModelConcurrency: cfg.ModelConcurrency, Timeout: cfg.JobTimeout, DisableLegacyIndependentReview: true, HomeworkParallelism: cfg.HomeworkParallelism, EnableProFreshSolve: cfg.ProFreshSolve, Shared: cfg.Shared}
+	if cfg.SpendLimits {
+		serviceConfig.CourseBudgetMicroUSD = unlimitedCourseBudgetMicroUSD
+	}
+	base := taskservice.New(bank, nil, serviceConfig)
 	model, err := newRuntimeModel(base, key, cfg.ModelBaseURL, cfg.ModelTimeout)
 	if err != nil {
 		bank.Close()
@@ -218,6 +257,9 @@ func NewJobRuntime(cfg Config) (*JobRuntime, error) {
 		return nil, err
 	}
 	runtime := &JobRuntime{manager: manager, bank: bank, modelConcurrency: cfg.ModelConcurrency, modelTimeout: cfg.ModelTimeout}
+	if cfg.SpendLimits {
+		runtime.spending = spend.NewMonth(bank.SpendSince)
+	}
 	runtime.model.Store(model)
 	collector := &taskservice.Collector{Bank: bank, Limits: taskservice.DefaultCollectionLimits(), Shared: cfg.Shared}
 	runtime.collect = func(ctx context.Context, client EducoderClient, owner string, report func(jobs.Event)) (jobs.Outcome, error) {
@@ -238,6 +280,7 @@ func NewJobRuntime(cfg Config) (*JobRuntime, error) {
 		return collectionOutcome(result, e)
 	}
 	runtime.run = func(ctx context.Context, client EducoderClient, owner string, req jobs.Request, report func(jobs.Event)) (jobs.Outcome, error) {
+		ctx = runtime.jobContext(ctx)
 		protocol, ok := client.(*educoder.Client)
 		if !ok {
 			return jobs.Outcome{Status: jobs.Failed, ErrorCode: "CLIENT_UNSUPPORTED", Message: "当前会话尚未支持答题执行"}, errors.New("unsupported task client")
