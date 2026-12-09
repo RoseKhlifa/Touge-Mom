@@ -1326,6 +1326,9 @@ mark {
 .login-card .auth-methods { flex-wrap: nowrap; gap: 0; border-bottom: 1px solid var(--rule); padding-bottom: 7px; }
 .login-card .auth-methods button { flex: 1; justify-content: center; white-space: nowrap; font-size: 13.5px; }
 .login-card .auth-methods button:disabled { opacity: .55; cursor: default; }
+/* The desktop client reopening the remembered sign-in: the sheet keeps its place. */
+.login-resuming { min-height: 240px; justify-content: center; }
+.login-resuming .sub { margin: 0; }
 .code-entry { display: grid; grid-template-columns: minmax(0, 1fr) 122px; align-items: end; gap: 8px; }
 .code-entry .field { min-width: 0; }
 .code-send { height: 40px; min-width: 0; padding-inline: 8px; white-space: nowrap; font-size: 12.5px; }

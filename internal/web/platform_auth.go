@@ -259,22 +259,51 @@ func (s *Server) completeLogin(w http.ResponseWriter, r *http.Request, requestID
 	if !ok {
 		return ""
 	}
-	if old, err := r.Cookie(sessionCookieName); err == nil {
+	if old, err := r.Cookie(SessionCookieName); err == nil {
 		s.store.Delete(old.Value)
 	}
-	sessionID, err := s.store.createPrincipal(client, *user, resolveAvatarKey(ctx, client, *user), principal)
+	sessionID, err := s.startSession(ctx, client, *user, principal)
 	if err != nil {
 		s.writeError(w, requestID, http.StatusInternalServerError, "SESSION_CREATE_FAILED", "创建会话失败")
 		return ""
 	}
 	s.setSessionCookie(w, sessionID)
-	if s.config.OnLogin != nil {
-		s.config.OnLogin(client, *user)
-	}
-	response := map[string]any{"status": "succeeded", "user": toUserDTO(*user), "platform": principalDTO(principal)}
-	if s.jobs != nil && s.jobs.collect != nil {
-		s.enqueueLoginCollection(ctx, client, sessionJobOwner(Session{User: *user, Principal: principal}))
-	}
-	s.writeJSON(w, requestID, http.StatusOK, response)
+	s.writeJSON(w, requestID, http.StatusOK, map[string]any{"status": "succeeded", "user": toUserDTO(*user), "platform": principalDTO(principal)})
 	return sessionID
+}
+
+// startSession opens the session of an account that has just signed in and
+// does what follows every sign-in: the login hook, and the scan for answers
+// the account has already passed.
+func (s *Server) startSession(ctx context.Context, client EducoderClient, user educoder.User, principal Principal) (string, error) {
+	sessionID, err := s.store.createPrincipal(client, user, resolveAvatarKey(ctx, client, user), principal)
+	if err != nil {
+		return "", err
+	}
+	if s.config.OnLogin != nil {
+		s.config.OnLogin(client, user)
+	}
+	if s.jobs != nil && s.jobs.collect != nil {
+		s.enqueueLoginCollection(ctx, client, sessionJobOwner(Session{User: user, Principal: principal}))
+	}
+	return sessionID, nil
+}
+
+// ResumeSession opens a session, as a sign-in would, for a client whose
+// sign-in was restored from an earlier run (the desktop client remembers
+// it), and returns the cookie that carries the session. Only the
+// single-user build resumes sessions; hosted sessions start at a sign-in.
+func (s *Server) ResumeSession(ctx context.Context, client EducoderClient, user educoder.User) (*http.Cookie, error) {
+	if client == nil || strings.TrimSpace(user.Login) == "" {
+		return nil, errors.New("web: nothing to resume")
+	}
+	principal, err := s.resumePrincipal(ctx, user)
+	if err != nil {
+		return nil, err
+	}
+	sessionID, err := s.startSession(ctx, client, user, principal)
+	if err != nil {
+		return nil, err
+	}
+	return s.sessionCookie(sessionID), nil
 }

@@ -82,6 +82,7 @@ async function app(overrides={}, options={}) {
     if(url==='/api/auth/wechat/poll')return ok({status:'waiting'});
     if(url==='/api/auth/wechat/cancel')return ok({status:'canceled'});
     if(url==='/api/auth/logout')return ok({loggedOut:true});
+    if(url==='/api/local/resume')return ok({status:'none'});
     if(url==='/api/courses')return ok(courses);
     if(url==='/api/service/today-summary')return ok({date:serviceDate(),timezone:'Asia/Shanghai',completed_students:7,completed_questions:103,total_served_students:28,total_completed_questions:1042});
     if(url.startsWith('/api/tickets')||url.startsWith('/api/admin/tickets'))return ok({items:[],next_cursor:'',limit:30});
@@ -1974,5 +1975,77 @@ await test('desktop client settings page', async t => {
     const hosted = await app({ '/api/auth/me': () => failure(401, 'AUTH_REQUIRED', 'x') });
     assert.match(hosted.html(), /touge\.mom/);
     assert.match(hosted.html(), /关掉页面也不会中断/);
+  });
+  await t.test('reopens the remembered sign-in before showing the form', async () => {
+    const resumed = deferred();
+    let signedIn = false;
+    const page = await app({
+      '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true, remember_login: true })),
+      '/api/local/resume': options => { assert.equal(options.method, 'POST'); return resumed.promise; },
+      '/api/auth/me': () => signedIn ? ok({ user, platform: { role: 'user', status: 'active' } }) : failure(401, 'AUTH_REQUIRED', 'x'),
+    }, { hostname: 'wails.localhost' });
+    assert.match(page.html(), /正在恢复上次的登录/);
+    assert.doesNotMatch(page.html(), /id="login-form"/, 'the form waits for the outcome');
+    assert.ok(!page.requests.some(request => request.url === '/api/auth/me'), 'asked who is signed in before reopening the sign-in');
+    signedIn = true; resumed.resolve(ok({ status: 'resumed' })); await settle();
+    assert.doesNotMatch(page.html(), /id="view-login"|正在恢复上次的登录/);
+    assert.match(page.html(), /data-nav="settings"/);
+  });
+  await t.test('an ended sign-in asks to sign in again, an unanswered one offers another try', async () => {
+    const expired = await app({
+      '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true })),
+      '/api/local/resume': () => ok({ status: 'expired' }),
+      '/api/auth/me': () => failure(401, 'AUTH_REQUIRED', 'x'),
+    }, { hostname: '127.0.0.1' });
+    assert.match(expired.html(), /上次的登录已失效，请重新登录/);
+    assert.match(expired.html(), /id="login-form"/);
+    assert.doesNotMatch(expired.html(), /data-action="resume-login"/);
+
+    let answer = 'unreachable', signedIn = false;
+    const offline = await app({
+      '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true })),
+      '/api/local/resume': () => { signedIn = answer === 'resumed'; return ok({ status: answer }); },
+      '/api/auth/me': () => signedIn ? ok({ user, platform: { role: 'user', status: 'active' } }) : failure(401, 'AUTH_REQUIRED', 'x'),
+    }, { hostname: '127.0.0.1' });
+    assert.match(offline.html(), /暂时连不上头歌，没能恢复上次的登录/);
+    assert.match(offline.html(), /id="login-form"/, 'the student can still sign in by hand');
+    answer = 'resumed';
+    offline.get('[data-action="resume-login"]').dispatch('click'); await settle();
+    assert.doesNotMatch(offline.html(), /id="view-login"/);
+    assert.equal(offline.requests.filter(request => request.url === '/api/local/resume').length, 2);
+  });
+  await t.test('a session that ended reopens the remembered sign-in', async () => {
+    let courseCalls = 0;
+    const page = await app({
+      '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true })),
+      '/api/local/resume': () => ok({ status: courseCalls ? 'resumed' : 'signed_in' }),
+      '/api/courses': () => ++courseCalls === 1 ? failure(401, 'AUTH_REQUIRED', 'x') : ok(courses),
+    }, { hostname: '127.0.0.1' });
+    await settle();
+    assert.equal(page.requests.filter(request => request.url === '/api/local/resume').length, 2);
+    assert.doesNotMatch(page.html(), /id="view-login"/);
+    assert.match(page.html(), /课堂甲/);
+  });
+  await t.test('remembering the sign-in is a setting, and needs the system keychain', async () => {
+    const posts = [];
+    let current = localSettings({ first_run_acknowledged: true, remember_login: true });
+    const page = await app({
+      '/api/local/settings': options => {
+        if (options?.method === 'POST') { const body = JSON.parse(options.body); posts.push(body); current = { ...current, remember_login: body.remember_login }; }
+        return ok(current);
+      },
+    }, { hostname: '127.0.0.1' });
+    page.get('[data-nav="settings"]').dispatch('click'); await settle();
+    assert.match(page.html(), /记住登录，下次打开不用重新登录/);
+    assert.match(page.html(), /不保存密码/);
+    const remember = page.get('#local-remember');
+    assert.equal(remember.attributes.checked !== undefined, true);
+    remember.checked = false; remember.dispatch('change'); await settle();
+    assert.deepEqual(posts.at(-1), { remember_login: false });
+
+    const bare = await app({ '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true, secret_store: 'memory', remember_login: false })) }, { hostname: '127.0.0.1' });
+    bare.get('[data-nav="settings"]').dispatch('click'); await settle();
+    assert.match(bare.html(), /无法记住登录/);
+    assert.equal(bare.get('#local-remember').attributes.disabled !== undefined, true);
   });
 });

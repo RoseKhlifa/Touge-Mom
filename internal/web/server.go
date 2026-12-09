@@ -24,7 +24,8 @@ import (
 	"educoder-cli/internal/taskservice"
 )
 
-const sessionCookieName = "educoder_web_session"
+// SessionCookieName names the cookie that carries a signed-in session.
+const SessionCookieName = "educoder_web_session"
 
 type Config struct {
 	HTTPAddr           string
@@ -438,10 +439,10 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, requestID stri
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, requestID string) {
-	if cookie, err := r.Cookie(sessionCookieName); err == nil {
+	if cookie, err := r.Cookie(SessionCookieName); err == nil {
 		s.store.Delete(cookie.Value)
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: s.config.CookieSecure})
+	http.SetCookie(w, &http.Cookie{Name: SessionCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: s.config.CookieSecure})
 	s.writeJSON(w, requestID, http.StatusOK, map[string]any{"loggedOut": true})
 }
 
@@ -553,7 +554,7 @@ func (s *Server) requireSession(w http.ResponseWriter, r *http.Request, requestI
 }
 
 func (s *Server) lookupSession(r *http.Request) (Session, sessionState) {
-	cookie, err := r.Cookie(sessionCookieName)
+	cookie, err := r.Cookie(SessionCookieName)
 	if err != nil {
 		return Session{}, sessionMissing
 	}
@@ -565,11 +566,15 @@ func (s *Server) lookupSession(r *http.Request) (Session, sessionState) {
 }
 
 func (s *Server) setSessionCookie(w http.ResponseWriter, id string) {
+	http.SetCookie(w, s.sessionCookie(id))
+}
+
+func (s *Server) sessionCookie(id string) *http.Cookie {
 	maxAge := int(s.config.SessionTTL / time.Second)
 	if maxAge < 1 {
 		maxAge = 1
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookieName, Value: id, Path: "/", MaxAge: maxAge, HttpOnly: true, Secure: s.config.CookieSecure, SameSite: http.SameSiteLaxMode})
+	return &http.Cookie{Name: SessionCookieName, Value: id, Path: "/", MaxAge: maxAge, HttpOnly: true, Secure: s.config.CookieSecure, SameSite: http.SameSiteLaxMode}
 }
 
 func (s *Server) authError(w http.ResponseWriter, requestID string) {

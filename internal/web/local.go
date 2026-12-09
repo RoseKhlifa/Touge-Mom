@@ -51,6 +51,10 @@ func (s *Server) loginPrincipal(context.Context, http.ResponseWriter, string, *e
 	return Principal{}, true
 }
 
+func (s *Server) resumePrincipal(context.Context, educoder.User) (Principal, error) {
+	return Principal{}, nil
+}
+
 func (s *Server) ownerCanRun(context.Context, string) bool { return true }
 
 // Course and assignment labels feed the administrator views only.

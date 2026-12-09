@@ -76,3 +76,42 @@ func TestDesktopClientHooksSeeLoginsAndGateJobs(t *testing.T) {
 		t.Fatalf("a refused job was queued: %+v", list)
 	}
 }
+
+// The desktop client reopens a remembered sign-in as a sign-in would: a new
+// session the returned cookie carries, the login hook, and the scan for
+// answers the account already passed.
+func TestAResumedSessionIsOpenedLikeASignIn(t *testing.T) {
+	fake := &fakeClient{user: educoder.User{UserID: 4567890, Login: "student01", RealName: "学生甲"}}
+	cfg := DefaultConfig()
+	cfg.StaticDir, cfg.DataDir = "", t.TempDir()
+	var hooked []educoder.User
+	cfg.OnLogin = func(client EducoderClient, user educoder.User) {
+		if client != fake {
+			t.Error("the hook got another client")
+		}
+		hooked = append(hooked, user)
+	}
+	server := NewServerWithFactory(cfg, func(string) EducoderClient { return fake })
+	if _, err := server.ResumeSession(context.Background(), fake, educoder.User{}); err == nil {
+		t.Fatal("resumed a session for nobody")
+	}
+	cookie, err := server.ResumeSession(context.Background(), fake, fake.user)
+	if err != nil || cookie.Name != SessionCookieName || !cookie.HttpOnly {
+		t.Fatalf("cookie %+v, %v", cookie, err)
+	}
+	if len(hooked) != 1 || hooked[0].RealName != "学生甲" {
+		t.Fatalf("hooked %+v", hooked)
+	}
+	ts := httptest.NewServer(server.Handler())
+	defer ts.Close()
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/auth/me", nil)
+	req.AddCookie(cookie)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("me = %d", resp.StatusCode)
+	}
+}

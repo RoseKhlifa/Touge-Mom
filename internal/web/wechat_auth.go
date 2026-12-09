@@ -243,7 +243,7 @@ func (s *Server) pollWeChatLogin(w http.ResponseWriter, r *http.Request, request
 		defer attempt.mu.Unlock()
 		check := r.Clone(r.Context())
 		check.Header.Del("Cookie")
-		check.AddCookie(&http.Cookie{Name: sessionCookieName, Value: attempt.sessionID})
+		check.AddCookie(&http.Cookie{Name: SessionCookieName, Value: attempt.sessionID})
 		if session, state := s.lookupSession(check); state == sessionValid && attempt.status == "succeeded" {
 			// Recover a lost success response without consuming the OAuth code
 			// twice, duplicating collection, or creating another browser session.

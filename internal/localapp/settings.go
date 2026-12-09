@@ -22,6 +22,9 @@ type settings struct {
 	// InstallID is the random number of this installation that the cloud
 	// bank's per-installation limits count by (cloudbank.NewInstallID).
 	InstallID string `json:"install_id,omitempty"`
+	// RememberLoginOff stops keeping the sign-in between runs (see login.go),
+	// which is on by default.
+	RememberLoginOff bool `json:"remember_login_off,omitempty"`
 }
 
 const settingsFile = "settings.json"
@@ -55,25 +58,31 @@ func saveSettings(dir string, value settings) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, "settings-*.json")
+	return writePrivateFile(dir, settingsFile, append(raw, '\n'))
+}
+
+// writePrivateFile replaces the file name in dir atomically, readable by the
+// user only.
+func writePrivateFile(dir, name string, data []byte) error {
+	tmp, err := os.CreateTemp(dir, name+".*.tmp")
 	if err != nil {
 		return err
 	}
-	name := tmp.Name()
-	if _, err = tmp.Write(append(raw, '\n')); err == nil {
+	temp := tmp.Name()
+	if _, err = tmp.Write(data); err == nil {
 		err = tmp.Sync()
 	}
 	if closeErr := tmp.Close(); err == nil {
 		err = closeErr
 	}
 	if err == nil {
-		err = os.Chmod(name, 0o600)
+		err = os.Chmod(temp, 0o600)
 	}
 	if err == nil {
-		err = os.Rename(name, filepath.Join(dir, settingsFile))
+		err = os.Rename(temp, filepath.Join(dir, name))
 	}
 	if err != nil {
-		_ = os.Remove(name)
+		_ = os.Remove(temp)
 	}
 	return err
 }

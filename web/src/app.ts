@@ -31,6 +31,10 @@ const localCandidate = isLocalHost(window.location?.hostname ?? '');
 // The open-source project, where the desktop client's users report problems.
 const projectIssues = 'https://github.com/RoseKhlifa/Touge-Mom/issues';
 let localSettings: LocalSettings | null = null;
+// The desktop client reopens the sign-in it remembered before the page shows
+// the login form; until it says how that went, the form waits.
+let resuming = localCandidate;
+const resumeUnreachable = '暂时连不上头歌，没能恢复上次的登录。';
 const localUi: LocalSettingsUi = { saving: false, testing: false, test: null, error: '' };
 interface TicketScreen extends TicketState { revision: number; detailRevision: number; detailError: string; detailLoading: boolean }
 const emptyTickets = (): TicketScreen => ({ items: [], loading: false, error: '', filter: 'all', nextCursor: '', submitting: false, detail: null, revision: 0, detailRevision: 0, detailError: '', detailLoading: false });
@@ -192,7 +196,8 @@ function resetSession(message = ''): void {
   render();
 }
 function handleError(error: unknown): boolean {
-  if (error instanceof ApiRequestError && error.isSessionExpired) { resetSession('登录已过期，请重新登录。你的任务进度会保留。'); return true; }
+  // The desktop client may still hold a sign-in it can reopen.
+  if (error instanceof ApiRequestError && error.isSessionExpired) { resetSession('登录已过期，请重新登录。你的任务进度会保留。'); if (localSettings) void restore(); return true; }
   return false;
 }
 function renderAssetUpdateNotice(): string {
@@ -300,16 +305,10 @@ function renderLogin(): string {
       <div class="field"><label for="password">头歌密码</label>
         <span class="input-wrap reveal-wrap">${icon('lock')}<input id="password" name="password" type="${reveal ? 'text' : 'password'}" autocomplete="current-password" placeholder="输入头歌密码" required maxlength="512"><button class="reveal" type="button" data-action="toggle-password" aria-pressed="${reveal}" aria-label="${reveal ? '隐藏密码' : '显示密码'}" title="${reveal ? '隐藏密码' : '显示密码'}">${icon(reveal ? 'eye-off' : 'eye')}</button></span></div>`;
   const submit = wechat ? '' : `<button class="btn red full" type="submit" ${state.signingIn || state.sendingCode ? 'disabled' : ''}>${state.signingIn ? '正在登录…' : '登录'}</button>`;
-  return `<main id="view-login" class="login">
-    <header class="login-top">
-      <div class="brand login-brand-mark"><img class="brand-logo" src="/assets/brand-logo.png?v=0.1.50" alt="" width="64" height="64" decoding="async"><span class="brand-name">头歌妈妈</span><span class="brand-domain">${localSettings ? '本机版' : 'touge.mom'}</span></div>
-      <h1>选好课程，<br>剩下交给我们。</h1>
-      <p class="lead">用头歌账号登录，挑出没做完的作业。每份作业、每个关卡的进度，回来就能看见。</p>
-    </header>
-    ${renderLoginHero()}
-    <ol class="login-steps">${steps.map(([name, title, text], index) => `<li><span class="step-no num">${index + 1}</span><span class="step-mark">${icon(name)}</span><div><b>${title}</b><span>${text}</span></div></li>`).join('')}</ol>
-    <ul class="login-trust">${trust.map(item => `<li><span class="tick">${icon('tick')}</span>${item}</li>`).join('')}</ul>
-    <section class="login-panel"><form class="login-card" id="login-form">
+  // While the desktop client reopens the remembered sign-in, the form waits.
+  const card = resuming
+    ? '<div class="login-card login-resuming" role="status"><span class="washi" aria-hidden="true"></span><h2>登录</h2><p class="sub">正在恢复上次的登录…</p></div>'
+    : `<form class="login-card" id="login-form">
       <span class="washi" aria-hidden="true"></span>
       <h2>登录</h2>
       <p class="sub">头歌账号就是这里的账号，不用另外注册。</p>
@@ -319,13 +318,23 @@ function renderLogin(): string {
         <button class="${wechat ? 'on' : ''}" type="button" role="tab" data-auth-mode="wechat" aria-selected="${wechat}" ${state.signingIn || state.sendingCode ? 'disabled' : ''}>微信</button>
       </div>
       ${fields}
-      ${state.loginError ? `<div class="form-feedback" role="alert">${e(state.loginError)}</div>` : ''}
+      ${state.loginError ? `<div class="form-feedback" role="alert">${e(state.loginError)}${state.loginError === resumeUnreachable ? ' <button class="link" type="button" data-action="resume-login">再试一次</button>' : ''}</div>` : ''}
       ${state.loginNotice ? `<div class="login-success" role="status">${e(state.loginNotice)}</div>` : ''}
       ${submit}
       ${localSettings
-        ? '<p class="fine">账号和密码只用来登录头歌，保存在这台电脑上。做通过的答案默认匿名分享到共享题库，可以在“设置”里关闭。<button class="link" type="button" data-action="user-guidelines" data-guidelines-source="login">使用说明</button></p>'
+        ? '<p class="fine">密码只用来登录头歌，不会保存；登录状态加密存在这台电脑上，下次打开自动登录。正式评测的结果默认匿名分享到云端题库。这两项都能在“设置”里关闭。<button class="link" type="button" data-action="user-guidelines" data-guidelines-source="login">使用说明</button></p>'
         : '<p class="fine">登录前请看<button class="link" type="button" data-action="user-guidelines" data-guidelines-source="login">《用户准则》</button>。平台会收集做题数据，用于题目与答案复用。</p>'}
-    </form>
+    </form>`;
+  return `<main id="view-login" class="login">
+    <header class="login-top">
+      <div class="brand login-brand-mark"><img class="brand-logo" src="/assets/brand-logo.png?v=0.1.50" alt="" width="64" height="64" decoding="async"><span class="brand-name">头歌妈妈</span><span class="brand-domain">${localSettings ? '本机版' : 'touge.mom'}</span></div>
+      <h1>选好课程，<br>剩下交给我们。</h1>
+      <p class="lead">用头歌账号登录，挑出没做完的作业。每份作业、每个关卡的进度，回来就能看见。</p>
+    </header>
+    ${renderLoginHero()}
+    <ol class="login-steps">${steps.map(([name, title, text], index) => `<li><span class="step-no num">${index + 1}</span><span class="step-mark">${icon(name)}</span><div><b>${title}</b><span>${text}</span></div></li>`).join('')}</ol>
+    <ul class="login-trust">${trust.map(item => `<li><span class="tick">${icon('tick')}</span>${item}</li>`).join('')}</ul>
+    <section class="login-panel">${card}
     <p class="login-aside">${localSettings ? `开源项目，成绩以头歌为准。<br>遇到问题，请到 <a class="link" href="${projectIssues}" target="_blank" rel="noopener noreferrer">GitHub</a> 反馈。` : '独立服务，成绩以头歌为准。<br>遇到问题，登录后可以提交反馈。'}</p></section></main>`;
 }
 function navItem(page: Page, label: string, name: string, badge = 0): string {
@@ -2099,6 +2108,8 @@ function bindEvents(): void {
       case 'local-clear-key': void saveLocal({ clear_api_key: true }); break;
       case 'local-save-base-url': void saveLocal({ model_base_url: document.querySelector<HTMLInputElement>('#local-base-url')?.value.trim() ?? '' }); break;
       case 'local-upload': if (button instanceof HTMLInputElement) void saveLocal({ upload_answers: button.checked }); break;
+      case 'local-remember': if (button instanceof HTMLInputElement) void saveLocal({ remember_login: button.checked }); break;
+      case 'resume-login': void restore(); break;
       case 'local-test-model': void testLocalModel(); break;
     }
   }));
@@ -2124,8 +2135,23 @@ document.addEventListener('keydown', event => {
 });
 async function restore(): Promise<void> {
   const session = generation;
-  try { const user = await api.me(); if (session !== generation) return; state.user = user; render(); void loadJobs(); void loadCourses(); void loadQuestionBank(); void loadTodaySummary(); }
+  if (localCandidate && !await resumeLogin(session)) return;
+  try { const user = await api.me(); if (session !== generation) return; state.user = user; state.loginError = ''; render(); void loadJobs(); void loadCourses(); void loadQuestionBank(); void loadTodaySummary(); }
   catch { /* Keep the existing login form intact, including fields currently being entered. */ }
+}
+// resumeLogin asks the desktop client to sign in again with the sign-in it
+// remembered; the hosted site has no such endpoint and the call just fails.
+// It returns false when the page moved on in the meantime.
+async function resumeLogin(session: number): Promise<boolean> {
+  resuming = true; if (state.loginError === resumeUnreachable) state.loginError = ''; render();
+  let status = 'none';
+  try { status = await api.resumeLogin(); } catch { /* Not the desktop client, or nothing to reopen. */ }
+  resuming = false;
+  if (session !== generation) { render(); return false; }
+  if (status === 'expired') state.loginError = '上次的登录已失效，请重新登录。';
+  else if (status === 'unreachable') state.loginError = resumeUnreachable;
+  render();
+  return true;
 }
 render(); void loadLocal(); void restore();
 async function loadLocal(): Promise<void> {

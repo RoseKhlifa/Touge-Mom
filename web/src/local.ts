@@ -55,6 +55,13 @@ export function renderLocalSettings(s: LocalSettings, ui: LocalSettingsUi): stri
     ${ui.test ? `<p class="local-note ${ui.test.ok ? 'ok' : 'warn'}" role="status">${e(modelTestText(ui.test))}</p>` : ''}
     ${ui.error ? `<p class="local-note warn" role="alert">${e(ui.error)}</p>` : ''}
   </section>
+  <section class="card local-settings" aria-labelledby="local-login-title">
+    <h2 id="local-login-title">登录</h2>
+    <label class="local-check"><input type="checkbox" id="local-remember" data-action="local-remember" ${s.rememberLogin ? 'checked' : ''} ${ui.saving || s.secretStore === 'memory' ? 'disabled' : ''}><span>记住登录，下次打开不用重新登录</span></label>
+    <p class="subtext">${s.secretStore === 'memory'
+      ? '这台电脑没有可用的系统钥匙串，无法记住登录，每次打开都要重新登录。'
+      : '只保存头歌的登录状态，不保存密码；它加密存在这台电脑上，解密用的钥匙在系统钥匙串里。退出登录或关掉这一项会马上删除。在别人也用的电脑上，请关掉这一项。'}</p>
+  </section>
   <section class="card local-settings" aria-labelledby="local-share-title">
     <h2 id="local-share-title">云端题库</h2>
     <p class="local-note ${cloud.warn ? 'warn' : 'ok'}" role="status">${e(cloud.text)}</p>
@@ -73,7 +80,7 @@ export function renderLocalSettings(s: LocalSettings, ui: LocalSettingsUi): stri
 export function renderFirstRun(title = '欢迎使用头歌妈妈'): string {
   return `<h2 id="modal-title">${e(title)}</h2>
   <ul class="local-first-run">
-    <li>你的头歌账号、密码和模型 API key 只保存在这台电脑上，不会发送给头歌妈妈的服务器。</li>
+    <li>你的头歌登录状态和模型 API key 只保存在这台电脑上（密码不保存），不会发送给头歌妈妈的服务器。下次打开会自动登录，可以在“设置”里关闭。</li>
     <li>每一关先查云端题库，有答案的直接完成；没有的，用你自己的 API key 调用大模型来做。</li>
     <li>正式评测的结果默认匿名分享到云端题库（只含题目、答案和评测结果），可以在“设置”里关闭。</li>
     <li>本项目与头歌平台没有关联，使用前请了解你所在学校和平台的规定。</li>

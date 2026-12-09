@@ -42,7 +42,7 @@ func TestHTTPJobRetryContinuation(t *testing.T) {
 	alice := jobAccount(t, server, "alice")
 	parsed, _ := http.NewRequest(http.MethodGet, server.URL, nil)
 	for _, cookie := range alice.Jar.Cookies(parsed.URL) {
-		if cookie.Name == sessionCookieName {
+		if cookie.Name == SessionCookieName {
 			session, ok := app.Store().Get(cookie.Value)
 			if !ok {
 				t.Fatal("missing authenticated session")

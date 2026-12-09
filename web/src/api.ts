@@ -9,7 +9,7 @@ import type {
   Homework,
   JobList,
   JobRequest,
-  LocalSettings, LocalSettingsUpdate, ModelTestResult,
+  LocalSettings, LocalSettingsUpdate, ModelTestResult, ResumeStatus,
   QuestionBankSummary,
   SupportTicket, SupportTicketDetail, TicketCategory, TicketStatus, TicketList, TicketListOptions, TicketCreateRequest, TicketReplyRequest,
   User,
@@ -56,6 +56,7 @@ function normalizeLocalSettings(value: unknown): LocalSettings {
     secretStore: root.secret_store === 'memory' ? 'memory' : 'keychain',
     model: { configured: model.configured === true, keyHint: text(model.key_hint), baseUrl: text(model.base_url) },
     uploadAnswers: root.upload_answers !== false, firstRunAcknowledged: root.first_run_acknowledged === true,
+    rememberLogin: root.remember_login === true,
     cloud: { enabled: root.cloud != null, reachable: cloud.reachable !== false, tooOld: cloud.too_old === true, minimumVersion: text(cloud.minimum_version), pending: count(cloud.pending) ?? 0, sent: count(cloud.sent) ?? 0 },
   };
 }
@@ -379,6 +380,8 @@ export interface EducoderApi {
   updateLocalSettings(update: LocalSettingsUpdate): Promise<LocalSettings>;
   testLocalModel(): Promise<ModelTestResult>;
   openExternal(url: string): Promise<void>;
+  /** Desktop client only: sign in again with the sign-in remembered from the last run. */
+  resumeLogin(): Promise<ResumeStatus>;
   homeworks(courseIdentifier: string): Promise<Homework[]>;
   exercises(courseIdentifier: string): Promise<{ items: Exercise[]; courseIdentifier?: string }>;
   enter(courseIdentifier: string, homeworkId: number): Promise<EnteredTask>;
@@ -532,6 +535,11 @@ export class BrowserApi implements EducoderApi {
 
   async openExternal(url: string): Promise<void> {
     await this.request<unknown>('/api/local/open', { method: 'POST', body: JSON.stringify({ url }) });
+  }
+
+  async resumeLogin(): Promise<ResumeStatus> {
+    const status = asRecord(await this.request<unknown>('/api/local/resume', { method: 'POST', body: '{}' })).status;
+    return status === 'signed_in' || status === 'resumed' || status === 'expired' || status === 'unreachable' ? status : 'none';
   }
 
   async homeworks(courseIdentifier: string): Promise<Homework[]> {

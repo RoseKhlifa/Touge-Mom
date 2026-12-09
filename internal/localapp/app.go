@@ -16,7 +16,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,7 +25,6 @@ import (
 	"educoder-cli/internal/answer"
 	"educoder-cli/internal/cloudbank"
 	"educoder-cli/internal/cloudsync"
-	"educoder-cli/internal/educoder"
 	"educoder-cli/internal/web"
 )
 
@@ -48,6 +46,9 @@ type Options struct {
 	// CloudBankURL is the shared answer bank; empty selects
 	// cloudbank.DefaultBaseURL, "off" runs without it.
 	CloudBankURL string
+	// EducoderURL is the Educoder service; empty selects
+	// educoder.DefaultBaseURL.
+	EducoderURL string
 	// Logf records background problems; nil discards them.
 	Logf func(format string, args ...any)
 }
@@ -67,12 +68,17 @@ const modelKeySecret = "model-api-key"
 
 // App is one running local service.
 type App struct {
-	server  *web.Server
-	runtime *web.JobRuntime
-	window  *window
-	secrets Secrets
-	dir     string
-	openURL func(string) error
+	server      *web.Server
+	runtime     *web.JobRuntime
+	window      *window
+	secrets     Secrets
+	dir         string
+	openURL     func(string) error
+	educoderURL string
+	logf        func(format string, args ...any)
+	// life ends when the App closes.
+	life context.Context
+	stop context.CancelFunc
 
 	mu       sync.Mutex
 	settings settings
@@ -81,6 +87,10 @@ type App struct {
 	// cloud is the shared answer bank; nil when it is turned off.
 	cloud   *cloudsync.Sync
 	sharing atomic.Bool
+
+	// remember mirrors the setting; login is the sign-in kept (login.go).
+	remember atomic.Bool
+	login    loginState
 }
 
 // Open starts the job system in the data directory and applies the saved
@@ -114,8 +124,12 @@ func Open(opts Options) (*App, error) {
 			return nil, errors.New("保存设置失败")
 		}
 	}
-	app := &App{secrets: secrets, dir: dir, openURL: opts.OpenURL, settings: saved, modelKey: key}
+	app := &App{secrets: secrets, dir: dir, openURL: opts.OpenURL, settings: saved, modelKey: key, logf: opts.Logf}
+	if app.logf == nil {
+		app.logf = func(string, ...any) {}
+	}
 	app.sharing.Store(!saved.UploadAnswersOff)
+	app.remember.Store(!saved.RememberLoginOff)
 	if app.cloud, err = openCloud(opts, dir, saved.InstallID, app.sharing.Load); err != nil {
 		return nil, err
 	}
@@ -123,7 +137,15 @@ func Open(opts Options) (*App, error) {
 	cfg.StaticDir = opts.StaticDir
 	cfg.StaticFS = opts.StaticFS
 	cfg.DataDir = dir
-	cfg.SessionTTL = 24 * time.Hour
+	if opts.EducoderURL != "" {
+		cfg.APIBaseURL = opts.EducoderURL
+	}
+	app.educoderURL = strings.TrimRight(cfg.APIBaseURL, "/")
+	// The window holds the session for as long as the client runs, so jobs
+	// Educoder refused are retried overnight too; after a restart the
+	// remembered sign-in opens a new one. How long the sign-in itself lasts
+	// is Educoder's decision.
+	cfg.SessionTTL = 30 * 24 * time.Hour
 	// One student on one computer: a few jobs at a time are plenty and keep
 	// the student's own Educoder account and model key within sane limits.
 	cfg.JobWorkers, cfg.JobQueueSize, cfg.JobPerOwner, cfg.JobPerOwnerRunning = 4, 64, 16, 2
@@ -132,10 +154,8 @@ func Open(opts Options) (*App, error) {
 	cfg.TrustedProxies = []netip.Prefix{}
 	if app.cloud != nil {
 		cfg.Shared, cfg.JobGate = app.cloud, app.cloud.Gate
-		cfg.OnLogin = func(_ web.EducoderClient, user educoder.User) {
-			app.cloud.AddIdentity(user.Login, user.RealName, user.Name, strconv.FormatInt(user.UserID, 10))
-		}
 	}
+	cfg.OnLogin = app.signedIn
 	runtime, err := web.NewJobRuntime(cfg)
 	if err != nil {
 		app.closeCloud()
@@ -151,6 +171,7 @@ func Open(opts Options) (*App, error) {
 	server.AttachJobs(runtime)
 	app.server, app.runtime = server, runtime
 	app.window = newWindow(http.HandlerFunc(app.route))
+	app.life, app.stop = context.WithCancel(context.Background())
 	return app, nil
 }
 
@@ -181,12 +202,16 @@ func (a *App) closeCloud() {
 	}
 }
 
-// Run performs the periodic work of the service until ctx ends: expired
-// sessions are dropped and jobs Educoder refused are retried.
+// Run performs the periodic work of the service until ctx ends: the
+// remembered sign-in is resumed, expired sessions are dropped, the sign-in's
+// renewed cookies are kept and jobs Educoder refused are retried.
 func (a *App) Run(ctx context.Context) {
 	if a.cloud != nil {
 		go a.cloud.Run(ctx)
 	}
+	// The window's page asks for the outcome (POST /api/local/resume); the
+	// attempt starts now so that it is under way, or done, by then.
+	go a.resume(ctx)
 	sweep := time.NewTicker(time.Minute)
 	defer sweep.Stop()
 	retry := time.NewTicker(30 * time.Second)
@@ -197,6 +222,7 @@ func (a *App) Run(ctx context.Context) {
 			return
 		case <-sweep.C:
 			a.server.Store().Sweep()
+			a.saveLogin()
 		case <-retry.C:
 			tick, cancel := context.WithTimeout(ctx, 20*time.Second)
 			a.server.AutoRetryTick(tick)
@@ -206,8 +232,11 @@ func (a *App) Run(ctx context.Context) {
 }
 
 // Close stops the job system; running jobs are recorded as interrupted.
-// Results not yet shared stay in the outbox for the next start.
+// Results not yet shared stay in the outbox for the next start, and the
+// sign-in is kept as Educoder last renewed it.
 func (a *App) Close(ctx context.Context) error {
+	a.saveLogin()
+	a.stop()
 	err := a.runtime.Close(ctx)
 	a.closeCloud()
 	return err
@@ -221,8 +250,24 @@ func (a *App) Busy() bool { return a.runtime.ActiveAnswers() > 0 }
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) { a.window.ServeHTTP(w, r) }
 
 func (a *App) route(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/api/local" || strings.HasPrefix(r.URL.Path, "/api/local/") {
+	path := r.URL.Path
+	if path == "/api/local" || strings.HasPrefix(path, "/api/local/") {
 		a.handleLocal(w, r)
+		return
+	}
+	if strings.HasPrefix(path, "/api/auth/") && path != "/api/auth/me" {
+		// A sign-in or sign-out the student starts comes after a resume under
+		// way, so that it has the last word.
+		a.waitResume(r.Context())
+		if path == "/api/auth/logout" && r.Method == http.MethodPost {
+			a.signOut()
+		}
+		a.server.ServeHTTP(w, r)
+		// Canceling a WeChat sign-in (starting another cancels the last one)
+		// takes back the session it may have opened; that sign-in is not kept.
+		if (path == "/api/auth/wechat/cancel" || path == "/api/auth/wechat/start") && !a.windowSignedIn() {
+			a.dropSignIn()
+		}
 		return
 	}
 	a.server.ServeHTTP(w, r)
@@ -243,7 +288,9 @@ func (a *App) handleLocal(w http.ResponseWriter, r *http.Request) {
 		a.testModel(w, r)
 	case r.URL.Path == "/api/local/open" && r.Method == http.MethodPost:
 		a.openExternal(w, r)
-	case r.URL.Path == "/api/local/settings" || r.URL.Path == "/api/local/model-test" || r.URL.Path == "/api/local/open":
+	case r.URL.Path == "/api/local/resume" && r.Method == http.MethodPost:
+		a.handleResume(w, r)
+	case r.URL.Path == "/api/local/settings" || r.URL.Path == "/api/local/model-test" || r.URL.Path == "/api/local/open" || r.URL.Path == "/api/local/resume":
 		writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "请求方法不支持")
 	default:
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "接口不存在")
@@ -258,6 +305,9 @@ type settingsView struct {
 	Model                modelView `json:"model"`
 	UploadAnswers        bool      `json:"upload_answers"`
 	FirstRunAcknowledged bool      `json:"first_run_acknowledged"`
+	// RememberLogin is whether the sign-in is kept between runs: the setting
+	// is on and there is a keychain for its key.
+	RememberLogin bool `json:"remember_login"`
 	// Cloud is the shared answer bank's state; absent when it is turned off.
 	Cloud *cloudsync.State `json:"cloud,omitempty"`
 }
@@ -291,6 +341,7 @@ type settingsUpdate struct {
 	ModelBaseURL         *string `json:"model_base_url"`
 	UploadAnswers        *bool   `json:"upload_answers"`
 	FirstRunAcknowledged *bool   `json:"first_run_acknowledged"`
+	RememberLogin        *bool   `json:"remember_login"`
 }
 
 func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
@@ -331,6 +382,9 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 	if input.FirstRunAcknowledged != nil {
 		next.FirstRunAcknowledged = next.FirstRunAcknowledged || *input.FirstRunAcknowledged
 	}
+	if input.RememberLogin != nil {
+		next.RememberLoginOff = !*input.RememberLogin
+	}
 	modelChanged := key != a.modelKey || next.ModelBaseURL != a.settings.ModelBaseURL
 	// Switch the model first: if that fails nothing is saved. If saving then
 	// fails, switch back, so the page never shows a key the service does not use.
@@ -365,8 +419,15 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	rememberChanged := next.RememberLoginOff != a.settings.RememberLoginOff
 	a.modelKey, a.settings = key, next
 	a.sharing.Store(!next.UploadAnswersOff)
+	a.remember.Store(!next.RememberLoginOff)
+	if rememberChanged && next.RememberLoginOff {
+		a.forgetLogin()
+	} else if rememberChanged {
+		a.saveLogin()
+	}
 	writeJSON(w, http.StatusOK, a.viewLocked())
 }
 
@@ -375,6 +436,7 @@ func (a *App) viewLocked() settingsView {
 		Mode: "local", Version: buildinfo.Current(), DataDir: a.dir, SecretStore: a.secrets.Kind(),
 		Model:         modelView{Configured: a.modelKey != "", KeyHint: keyHint(a.modelKey), BaseURL: a.settings.ModelBaseURL},
 		UploadAnswers: !a.settings.UploadAnswersOff, FirstRunAcknowledged: a.settings.FirstRunAcknowledged,
+		RememberLogin: !a.settings.RememberLoginOff && a.secrets.Kind() == "keychain",
 	}
 	if a.cloud != nil {
 		state := a.cloud.State()
@@ -481,6 +543,18 @@ type envelope struct {
 type apiError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+}
+
+// handleResume signs the window in with the sign-in remembered from an
+// earlier run, if Educoder still accepts it, and says how that went (see
+// the resume constants). The page asks once as it opens.
+func (a *App) handleResume(w http.ResponseWriter, r *http.Request) {
+	var input struct{}
+	if err := decodeJSON(r, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "请求内容无效")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": a.resume(r.Context())})
 }
 
 // openExternal shows an https page, such as a level on Educoder, in the

@@ -121,7 +121,7 @@ func TestWeChatLoginCookieBindingIdentityAndAtMostOnceCompletion(t *testing.T) {
 			}
 		}
 		for _, returned := range w.Result().Cookies() {
-			if returned.Name == sessionCookieName {
+			if returned.Name == SessionCookieName {
 				if sessionID != "" && sessionID != returned.Value {
 					t.Fatal("replayed success created another session")
 				}
@@ -133,7 +133,7 @@ func TestWeChatLoginCookieBindingIdentityAndAtMostOnceCompletion(t *testing.T) {
 		t.Fatal("lost success replay re-consumed code or duplicated session")
 	}
 	request := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
-	request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: sessionID})
+	request.AddCookie(&http.Cookie{Name: SessionCookieName, Value: sessionID})
 	w := httptest.NewRecorder()
 	app.ServeHTTP(w, request)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "wechat-student") {

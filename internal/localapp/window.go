@@ -56,6 +56,21 @@ func (w *window) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	w.next.ServeHTTP(keeper, r)
 }
 
+// cookie returns the value of the window's cookie name, or "".
+func (w *window) cookie(name string) string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.cookies[name]
+}
+
+// setCookie stores a cookie the service handed over outside a response: the
+// session of a resumed sign-in.
+func (w *window) setCookie(name, value string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.cookies[name] = value
+}
+
 // sameHost reports whether origin is a page on host, under any scheme.
 func sameHost(origin, host string) bool {
 	parsed, err := url.Parse(origin)

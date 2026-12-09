@@ -206,7 +206,7 @@ func TestHTTPJobsAdmissionUnderConcurrentAccountsIsBounded(t *testing.T) {
 		go func(cookie string) {
 			defer wait.Done()
 			request, _ := http.NewRequest(http.MethodPost, server.URL+"/api/jobs", strings.NewReader(`{"course":"C","homework_id":1,"game":"g","mode":"submit"}`))
-			request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: cookie})
+			request.AddCookie(&http.Cookie{Name: SessionCookieName, Value: cookie})
 			response, err := server.Client().Do(request)
 			if err != nil {
 				statuses <- 0

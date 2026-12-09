@@ -122,6 +122,22 @@ func (e *APIStatusError) Error() string {
 	return fmt.Sprintf("%s %s: API status %v%s", e.Method, e.Path, e.Code, messageSuffix(e.Message))
 }
 
+// HTTPStatusError is an HTTP error status the service answered a request
+// with.
+type HTTPStatusError struct {
+	Method  string
+	Path    string
+	Status  int
+	Message string
+}
+
+func (e *HTTPStatusError) Error() string {
+	if e == nil {
+		return "upstream HTTP status error"
+	}
+	return fmt.Sprintf("%s %s: HTTP %d%s", e.Method, e.Path, e.Status, messageSuffix(e.Message))
+}
+
 type User struct {
 	UserID   int64  `json:"user_id"`
 	Login    string `json:"login"`
@@ -416,7 +432,7 @@ func (c *Client) requestWithReadDiagnostics(ctx context.Context, method, path st
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		stage, category = "http", "http_status"
-		return fmt.Errorf("%s %s: HTTP %d%s", method, path, resp.StatusCode, messageSuffix(message))
+		return &HTTPStatusError{Method: method, Path: path, Status: resp.StatusCode, Message: message}
 	}
 	var code float64
 	if len(envelope.Status) > 0 && json.Unmarshal(envelope.Status, &code) == nil {

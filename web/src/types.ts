@@ -335,9 +335,17 @@ export interface LocalSettings {
   model: { configured: boolean; keyHint: string; baseUrl: string };
   uploadAnswers: boolean;
   firstRunAcknowledged: boolean;
+  /** The Educoder sign-in is kept between runs (needs the system keychain). */
+  rememberLogin: boolean;
   /** The shared answer bank (api.touge.mom) as the client last saw it. */
   cloud: LocalCloudState;
 }
+/**
+ * How reopening the remembered sign-in went: nothing remembered, the window
+ * signed in already, signed in again, turned down by Educoder (and
+ * forgotten), or Educoder could not be asked (kept for another try).
+ */
+export type ResumeStatus = 'none' | 'signed_in' | 'resumed' | 'expired' | 'unreachable';
 export interface LocalCloudState {
   /** False when this client runs without the bank (a development setting). */
   enabled: boolean;
@@ -355,6 +363,7 @@ export interface LocalSettingsUpdate {
   model_base_url?: string;
   upload_answers?: boolean;
   first_run_acknowledged?: boolean;
+  remember_login?: boolean;
 }
 export interface ModelTestResult {
   ok: boolean;
