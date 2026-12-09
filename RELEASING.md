@@ -53,11 +53,11 @@ openssl pkey -in update-signing-backup.pem -pubout -out update-signing-backup.pu
 1. 把更新说明写进一个文件（比如 `notes.md`），推一个带说明的版本标签：
 
    ```bash
-   git tag -a v0.1.210 -F notes.md
+   git tag -a v0.1.210 --cleanup=whitespace -F notes.md
    git push origin v0.1.210
    ```
 
-   客户端提示更新时显示的就是这段说明。
+   客户端提示更新时显示的就是这段说明。`--cleanup=whitespace` 不能省：git 默认把 `#` 开头的行当成注释删掉，Markdown 标题就没了。
 2. “构建”工作流会测试、编译 Windows 和 macOS 版，然后正式发布这个版本。发布页上的说明是标签里的说明，后面自动加上下载说明。附带的文件：
    - `TougeMom-版本号-windows-setup.exe`：安装程序；
    - `TougeMom-版本号-windows-amd64.exe`、`TougeMom-版本号-windows-arm64.exe`：免安装版，也是自动更新替换的文件；
