@@ -22,6 +22,27 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/updater"
 )
 
+// The client trusts the main and the backup key, two different P-256 keys.
+func TestTheClientTrustsTheMainAndTheBackupKey(t *testing.T) {
+	keys := TrustedKeys()
+	if len(keys) != 2 {
+		t.Fatalf("%d trusted keys, want the main and the backup key", len(keys))
+	}
+	for i, key := range keys {
+		if key.Curve.Params().Name != "P-256" {
+			t.Errorf("key %d is on %s", i, key.Curve.Params().Name)
+		}
+	}
+	if keys[0].Equal(keys[1]) {
+		t.Error("the backup key is the main key")
+	}
+	// TrustedKeys hands out a copy.
+	keys[0] = nil
+	if TrustedKeys()[0] == nil {
+		t.Error("the trusted keys can be changed from outside")
+	}
+}
+
 func TestVersionsCompareByNumber(t *testing.T) {
 	for _, bad := range []string{"", "1.2", "0.1.203.4", "v1.2.3", "01.2.3", "1.-2.3", "1.2.x", "1.2.3 ", "1234567.0.0"} {
 		if _, err := ParseVersion(bad); err == nil {
