@@ -162,7 +162,7 @@ var consumerReasonCodes = map[string]string{
 	"unchanged_failure_cooldown": "paused_cooldown", "blocker_state_unavailable": "paused_cooldown",
 
 	"canceled":    "stopped",
-	"interrupted": "interrupted", "service_restarted": "interrupted",
+	"interrupted": "interrupted", "service_restarted": "interrupted", "service_shutdown": "interrupted",
 
 	"service_required": "service_followup", "execution_failed": "service_followup",
 	"needs_service": "service_followup", "precheck_failed": "service_followup",

@@ -156,6 +156,9 @@ func Open(opts Options) (*App, error) {
 		cfg.Shared, cfg.JobGate = app.cloud, app.cloud.Gate
 	}
 	cfg.OnLogin = app.signedIn
+	// Jobs that quitting stopped carry on after the next sign-in, which the
+	// remembered sign-in makes at start.
+	cfg.ResumeStoppedJobs = true
 	runtime, err := web.NewJobRuntime(cfg)
 	if err != nil {
 		app.closeCloud()

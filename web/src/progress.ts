@@ -88,7 +88,7 @@ export const internalReasonLabels: Record<string, string> = {
   action_required: '考试入场事项需要在头歌处理', locked: '考试已锁定，需要教师解锁', expired: '考试已截止', already_submitted: '考试已经交卷，未重复提交', unsupported_question: '考试包含尚未适配的题型', identity_mismatch: '考试或题目身份不一致', answer_invalid: '考试答案未通过格式核验', grading_pending: '考试已交卷，成绩尚未公布', not_started: '考试尚未开始', proctoring_required: '考试需要原站监考或入场确认',
   runtime_initialization_failed: '后续关卡尚未成功进入，请检查原站顺序限制或入口响应', precheck_failed: '本关预检未通过，已隔离并继续其他关卡', runtime_roster_ambiguous: '运行环境身份不明确，已隔离本关', task_identity_mismatch: '题目身份与作业清单不一致，已隔离本关', unsupported_question_kind: '当前关卡题型尚未适配，已隔离本关', blocker_state_unavailable: '历史阻塞状态暂时无法读取，请稍后重试', unchanged_failure_cooldown: '本关暂无新进展，已进入短暂冷却', generation_stalled: '模型重复返回已失败或不完整的答案，已停止无效消耗，需补充候选',
   editor_changed: '保存后的源码与候选答案不一致，尚未确认评测通过',
-  model_error: '模型服务调用失败', model_timeout: '模型响应超时', model_network_error: '模型服务连接失败', model_provider_payment_required: '模型供应商账户余额或额度不足，需处理供应商配置', collection_stopped: '只读题库采集已停止，请查看采集统计和跳过原因', service_restarted: '服务重启中断了任务，需要核对已完成结果',
+  model_error: '模型服务调用失败', model_timeout: '模型响应超时', model_network_error: '模型服务连接失败', model_provider_payment_required: '模型供应商账户余额或额度不足，需处理供应商配置', collection_stopped: '只读题库采集已停止，请查看采集统计和跳过原因', service_restarted: '服务重启中断了任务，需要核对已完成结果', service_shutdown: '服务关闭时停止了任务，已完成的关卡不受影响',
   verification_unconfirmed: '头歌返回的完成或分值信息不足，尚未核验通过',
   resource_unavailable: '头歌评测资源紧张，本次未启动评测，可稍后重试',
   progress_unavailable: '头歌作业成绩读取失败，未进入执行',

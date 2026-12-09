@@ -283,6 +283,11 @@ func (s *Server) startSession(ctx context.Context, client EducoderClient, user e
 	if s.config.OnLogin != nil {
 		s.config.OnLogin(client, user)
 	}
+	if s.config.ResumeStoppedJobs {
+		if session, ok := s.store.Get(sessionID); ok {
+			s.resumeStoppedJobs(ctx, session)
+		}
+	}
 	if s.jobs != nil && s.jobs.collect != nil {
 		s.enqueueLoginCollection(ctx, client, sessionJobOwner(Session{User: user, Principal: principal}))
 	}

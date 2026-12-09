@@ -16,6 +16,8 @@ type execution struct {
 	exec            Executor
 	cancel          context.CancelFunc
 	cancelRequested bool
+	// shutdown records that Close, not a person, stopped the job.
+	shutdown bool
 	// lastWrite throttles progress persistence. Live state is served from
 	// memory, so the stored copy only has to be good enough for a restart.
 	lastWrite time.Time
@@ -411,7 +413,12 @@ func (m *Manager) worker(collection bool) {
 			status = Canceled
 			out.ErrorCode = "canceled"
 			out.Message = "Job canceled"
-			if errors.Is(ctxerr, context.DeadlineExceeded) {
+			if r.shutdown {
+				// Like a job still queued at shutdown: nobody canceled it, so a
+				// later run may take it up again.
+				out.ErrorCode = "service_shutdown"
+				out.Message = "Service shut down while the job ran"
+			} else if errors.Is(ctxerr, context.DeadlineExceeded) {
 				status = Failed
 				out.ErrorCode = "timeout"
 				out.Message = "Job exceeded its execution time limit"
@@ -564,6 +571,7 @@ func (m *Manager) Close(ctx context.Context) error {
 		m.queue = nil
 		for _, r := range m.active {
 			r.cancelRequested = true
+			r.shutdown = true
 			if r.cancel != nil {
 				r.cancel()
 			}

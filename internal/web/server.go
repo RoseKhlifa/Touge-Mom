@@ -71,6 +71,10 @@ type Config struct {
 	JobGate func() error
 	// OnLogin, when set, learns each account that signs in.
 	OnLogin func(client EducoderClient, user educoder.User)
+	// ResumeStoppedJobs starts again, at each sign-in, the account's
+	// whole-assignment jobs that quitting or a crash stopped (see
+	// resumeStoppedJobs). The desktop client sets it.
+	ResumeStoppedJobs bool
 }
 
 func DefaultConfig() Config {

@@ -121,7 +121,7 @@ func run(webDir, dataDir string) error {
 		}
 		dialog := app.Dialog.Question().
 			SetTitle("还有作业正在做").
-			SetMessage("退出后这些作业会停止，已经完成的关卡不受影响。\n\n确定要退出头歌妈妈吗？")
+			SetMessage("退出后这些作业会暂停，下次打开头歌妈妈并登录后自动接着做，已经完成的关卡不受影响。\n\n确定要退出头歌妈妈吗？")
 		if w := window.Load(); w != nil {
 			dialog.AttachToWindow(w)
 		}

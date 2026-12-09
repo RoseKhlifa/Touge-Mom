@@ -498,11 +498,13 @@ func TestShutdownCancelsAndPersists(t *testing.T) {
 	if !IsCode(e, "closed") {
 		t.Fatal(e)
 	}
+	// Both say that the service stopped them, not a person, so that a later
+	// run may take them up again.
 	m2 := testManager(t, Config{Path: path})
-	if got, e := m2.Get(context.Background(), "a", j.ID); e != nil || got.Status != Canceled {
+	if got, e := m2.Get(context.Background(), "a", j.ID); e != nil || got.Status != Canceled || got.ErrorCode != "service_shutdown" {
 		t.Fatalf("shutdown running: %+v %v", got, e)
 	}
-	if got, e := m2.Get(context.Background(), "b", queued.ID); e != nil || got.Status != Canceled {
+	if got, e := m2.Get(context.Background(), "b", queued.ID); e != nil || got.Status != Canceled || got.ErrorCode != "service_shutdown" {
 		t.Fatalf("shutdown queued: %+v %v", got, e)
 	}
 }
