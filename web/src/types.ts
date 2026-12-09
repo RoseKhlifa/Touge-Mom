@@ -335,6 +335,19 @@ export interface LocalSettings {
   model: { configured: boolean; keyHint: string; baseUrl: string };
   uploadAnswers: boolean;
   firstRunAcknowledged: boolean;
+  /** The shared answer bank (api.touge.mom) as the client last saw it. */
+  cloud: LocalCloudState;
+}
+export interface LocalCloudState {
+  /** False when this client runs without the bank (a development setting). */
+  enabled: boolean;
+  reachable: boolean;
+  /** The bank refuses this version; new jobs stop until the client is updated. */
+  tooOld: boolean;
+  minimumVersion: string;
+  /** Results waiting to be shared, and those shared since the client started. */
+  pending: number;
+  sent: number;
 }
 export interface LocalSettingsUpdate {
   api_key?: string;

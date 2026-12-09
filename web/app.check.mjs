@@ -1904,6 +1904,20 @@ await test('desktop client settings page', async t => {
     const upload = page.get('#local-upload'); upload.checked = false; upload.dispatch('change'); await settle();
     assert.deepEqual(posts.at(-1), { upload_answers: false });
   });
+  await t.test('tells the student how the cloud bank is doing', async () => {
+    const show = async cloud => {
+      const page = await app({ '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true, cloud })) }, { hostname: '127.0.0.1' });
+      page.get('[data-nav="settings"]').dispatch('click'); await settle();
+      return page.html();
+    };
+    assert.match(await show({ reachable: true, pending: 3, sent: 1 }), /云端题库连接正常，还有 3 份结果等待分享/);
+    assert.match(await show({ reachable: false, pending: 0 }), /现在连不上云端题库/);
+    const old = await show({ reachable: true, too_old: true, minimum_version: '0.2.0' });
+    assert.match(old, /请更新到 0\.2\.0/);
+    assert.doesNotMatch(old, /连接正常/);
+    assert.match(await show(undefined), /没有连接云端题库/);
+    assert.match(await show({}), /云端题库连接正常。/);
+  });
   await t.test('keeps a key being typed when the page repaints', async () => {
     const page = await app({
       '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true, model: { configured: true, key_hint: 'sk-…abcd' } })),

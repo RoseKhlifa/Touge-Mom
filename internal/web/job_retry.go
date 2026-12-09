@@ -88,6 +88,12 @@ func (s *Server) handleJobRetry(w http.ResponseWriter, r *http.Request, requestI
 }
 
 func (s *Server) submitConsumerJob(w http.ResponseWriter, r *http.Request, requestID string, session Session, req jobs.Request) {
+	if s.config.JobGate != nil {
+		if err := s.config.JobGate(); err != nil {
+			s.writeError(w, requestID, http.StatusUpgradeRequired, "CLIENT_TOO_OLD", err.Error())
+			return
+		}
+	}
 	job, reused, err := s.submitSessionJob(r.Context(), session, req)
 	if err != nil {
 		s.jobError(w, requestID, err)

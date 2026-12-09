@@ -206,7 +206,7 @@ func NewJobRuntime(cfg Config) (*JobRuntime, error) {
 	if err != nil {
 		return nil, errors.New("open question bank failed")
 	}
-	base := taskservice.New(bank, nil, taskservice.Config{ModelConcurrency: cfg.ModelConcurrency, Timeout: cfg.JobTimeout, DisableLegacyIndependentReview: true, HomeworkParallelism: cfg.HomeworkParallelism, EnableProFreshSolve: cfg.ProFreshSolve})
+	base := taskservice.New(bank, nil, taskservice.Config{ModelConcurrency: cfg.ModelConcurrency, Timeout: cfg.JobTimeout, DisableLegacyIndependentReview: true, HomeworkParallelism: cfg.HomeworkParallelism, EnableProFreshSolve: cfg.ProFreshSolve, Shared: cfg.Shared})
 	model, err := newRuntimeModel(base, key, cfg.ModelBaseURL, cfg.ModelTimeout)
 	if err != nil {
 		bank.Close()
@@ -219,7 +219,7 @@ func NewJobRuntime(cfg Config) (*JobRuntime, error) {
 	}
 	runtime := &JobRuntime{manager: manager, bank: bank, modelConcurrency: cfg.ModelConcurrency, modelTimeout: cfg.ModelTimeout}
 	runtime.model.Store(model)
-	collector := &taskservice.Collector{Bank: bank, Limits: taskservice.DefaultCollectionLimits()}
+	collector := &taskservice.Collector{Bank: bank, Limits: taskservice.DefaultCollectionLimits(), Shared: cfg.Shared}
 	runtime.collect = func(ctx context.Context, client EducoderClient, owner string, report func(jobs.Event)) (jobs.Outcome, error) {
 		// The manager reserves a dedicated collection lane. Other accounts wait
 		// there without taking answer workers or being silently skipped.

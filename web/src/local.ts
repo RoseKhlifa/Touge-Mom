@@ -26,8 +26,18 @@ export function modelTestText(result: ModelTestResult): string {
   }
 }
 
+/** One line about the shared answer bank for the settings page. */
+export function cloudStateText(s: LocalSettings): { text: string; warn: boolean } {
+  const c = s.cloud;
+  if (!c.enabled) return { text: '这个客户端没有连接云端题库，每一关都用模型做。', warn: true };
+  if (c.tooOld) return { text: `这个版本的客户端太旧，云端题库已不再为它服务，也不能开始新的任务：请更新到 ${c.minimumVersion || '最新版本'}。`, warn: true };
+  if (!c.reachable) return { text: '现在连不上云端题库：每一关会直接用模型做，连上后自动恢复。', warn: true };
+  const waiting = s.uploadAnswers && c.pending > 0 ? `，还有 ${c.pending} 份结果等待分享` : '';
+  return { text: `云端题库连接正常${waiting}。`, warn: false };
+}
+
 export function renderLocalSettings(s: LocalSettings, ui: LocalSettingsUi): string {
-  const model = s.model;
+  const model = s.model, cloud = cloudStateText(s);
   const status = model.configured
     ? `<span class="state done">${icon('tick')}已填写 ${e(model.keyHint)}</span>`
     : `<span class="state run">${icon('bang')}还没有填写</span>`;
@@ -37,7 +47,7 @@ export function renderLocalSettings(s: LocalSettings, ui: LocalSettingsUi): stri
   return `<section class="page-head local-settings-head"><h1>设置</h1><p class="subtext">这些设置只保存在这台电脑上。</p></section>
   <section class="card local-settings" aria-labelledby="local-model-title">
     <h2 id="local-model-title">模型 API key</h2>
-    <p>题库里没有答案的关卡要调用大模型来做，费用从你自己的 key 里扣。推荐 DeepSeek：在 platform.deepseek.com 注册并充值，创建 API key 后粘贴到下面。</p>
+    <p>云端题库里没有答案的关卡要调用大模型来做，费用从你自己的 key 里扣。推荐 DeepSeek：在 platform.deepseek.com 注册并充值，创建 API key 后粘贴到下面。</p>
     <p class="subtext">当前：${status}</p>
     ${store}
     <div class="local-field"><input id="local-api-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-…" aria-label="API key"><button class="btn red" type="button" data-action="local-save-key" ${ui.saving ? 'disabled' : ''}>保存</button></div>
@@ -46,9 +56,11 @@ export function renderLocalSettings(s: LocalSettings, ui: LocalSettingsUi): stri
     ${ui.error ? `<p class="local-note warn" role="alert">${e(ui.error)}</p>` : ''}
   </section>
   <section class="card local-settings" aria-labelledby="local-share-title">
-    <h2 id="local-share-title">共享题库</h2>
-    <label class="local-check"><input type="checkbox" id="local-upload" data-action="local-upload" ${s.uploadAnswers ? 'checked' : ''} ${ui.saving ? 'disabled' : ''}><span>把我做通过的答案匿名分享到共享题库</span></label>
-    <p class="subtext">只分享答案和评测结果，不含账号、姓名和课堂信息。别的同学遇到同一题可以直接用，少花模型费用；你也会用到别人分享的答案。共享题库上线后生效。</p>
+    <h2 id="local-share-title">云端题库</h2>
+    <p class="local-note ${cloud.warn ? 'warn' : 'ok'}" role="status">${e(cloud.text)}</p>
+    <p class="subtext">每一关先查云端题库，有答案的直接用，不花模型费用。</p>
+    <label class="local-check"><input type="checkbox" id="local-upload" data-action="local-upload" ${s.uploadAnswers ? 'checked' : ''} ${ui.saving ? 'disabled' : ''}><span>把正式评测的结果匿名分享到云端题库</span></label>
+    <p class="subtext">只分享题目、答案和评测结果，不含账号、姓名和课堂信息；代码里出现你的姓名或登录名时不分享。关掉以后仍然可以查云端题库。</p>
   </section>
   <details class="card local-settings">
     <summary>高级：模型接口地址</summary>
@@ -62,13 +74,13 @@ export function renderFirstRun(title = '欢迎使用头歌妈妈'): string {
   return `<h2 id="modal-title">${e(title)}</h2>
   <ul class="local-first-run">
     <li>你的头歌账号、密码和模型 API key 只保存在这台电脑上，不会发送给头歌妈妈的服务器。</li>
-    <li>题库里有答案的关卡直接完成；没有的，用你自己的 API key 调用大模型来做。</li>
-    <li>做通过的答案默认匿名分享到共享题库（只含答案和评测结果），可以在“设置”里关闭。</li>
+    <li>每一关先查云端题库，有答案的直接完成；没有的，用你自己的 API key 调用大模型来做。</li>
+    <li>正式评测的结果默认匿名分享到云端题库（只含题目、答案和评测结果），可以在“设置”里关闭。</li>
     <li>本项目与头歌平台没有关联，使用前请了解你所在学校和平台的规定。</li>
   </ul>
   <div class="dialog-actions"><button class="btn red" type="button" data-action="modal-confirm">我知道了</button></div>`;
 }
 
 export function renderKeyMissingNote(): string {
-  return `<div class="sticky-note local-key-note" role="note">${icon('bang')}<div>还没有填写模型 API key：题库里有答案的关会照常完成，其余的会停下等你填写。</div><button class="btn sm" type="button" data-nav="settings">去设置</button></div>`;
+  return `<div class="sticky-note local-key-note" role="note">${icon('bang')}<div>还没有填写模型 API key：云端题库里有答案的关会照常完成，其余的会停下等你填写。</div><button class="btn sm" type="button" data-nav="settings">去设置</button></div>`;
 }

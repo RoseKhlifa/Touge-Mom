@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+
+	"educoder-cli/internal/cloudbank"
 )
 
 // settings are the student's non-secret choices, saved as settings.json in
@@ -17,6 +19,9 @@ type settings struct {
 	UploadAnswersOff bool `json:"upload_answers_off,omitempty"`
 	// FirstRunAcknowledged records that the first-run notice was read.
 	FirstRunAcknowledged bool `json:"first_run_acknowledged,omitempty"`
+	// InstallID is the random number of this installation that the cloud
+	// bank's per-installation limits count by (cloudbank.NewInstallID).
+	InstallID string `json:"install_id,omitempty"`
 }
 
 const settingsFile = "settings.json"
@@ -37,6 +42,9 @@ func loadSettings(dir string) (settings, error) {
 	}
 	if out.ModelBaseURL != "" && !validBaseURL(out.ModelBaseURL) {
 		out.ModelBaseURL = ""
+	}
+	if !cloudbank.ValidInstallID(out.InstallID) {
+		out.InstallID = ""
 	}
 	return out, nil
 }

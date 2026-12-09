@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"educoder-cli/internal/cloudbank"
 )
 
 // testHost is the host Wails gives the window on Windows; on macOS the page
@@ -240,5 +242,44 @@ func TestOpenShowsOnlyHTTPSPagesInTheBrowser(t *testing.T) {
 	app.openURL = func(string) error { return fmt.Errorf("no browser") }
 	if r := call(t, app, http.MethodPost, "/api/local/open", `{"url":"https://github.com/"}`, same); r.Status != http.StatusInternalServerError || r.Error == nil || r.Error.Code != "OPEN_FAILED" {
 		t.Fatalf("failed open status=%d body=%s", r.Status, r.Body)
+	}
+}
+
+func TestInstallationNumberIsKeptAndTheCloudBankShown(t *testing.T) {
+	dir := t.TempDir()
+	app := openTest(t, dir, NewMemorySecrets())
+	view := settingsOf(t, call(t, app, http.MethodGet, "/api/local/settings", "", nil))
+	if view.Cloud == nil || !view.Cloud.Reachable || view.Cloud.TooOld || view.Cloud.Pending != 0 {
+		t.Fatalf("cloud = %+v", view.Cloud)
+	}
+	first := app.settings.InstallID
+	if !cloudbank.ValidInstallID(first) || !app.sharing.Load() {
+		t.Fatalf("install %q, sharing %v", first, app.sharing.Load())
+	}
+	if err := app.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	again := openTest(t, dir, NewMemorySecrets())
+	if again.settings.InstallID != first {
+		t.Fatalf("the installation number changed: %q -> %q", first, again.settings.InstallID)
+	}
+	if off := settingsOf(t, call(t, again, http.MethodPost, "/api/local/settings", `{"upload_answers":false}`, nil)); off.UploadAnswers || again.sharing.Load() {
+		t.Fatal("turning sharing off did not reach the bank")
+	}
+
+	static := t.TempDir()
+	if err := os.WriteFile(filepath.Join(static, "index.html"), []byte("<!doctype html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	without, err := Open(Options{DataDir: t.TempDir(), StaticDir: static, Secrets: NewMemorySecrets(), CloudBankURL: "off"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer without.Close(context.Background())
+	if view := settingsOf(t, call(t, without, http.MethodGet, "/api/local/settings", "", nil)); view.Cloud != nil {
+		t.Fatalf("a client without the bank shows %+v", view.Cloud)
+	}
+	if _, err := Open(Options{DataDir: t.TempDir(), StaticDir: static, Secrets: NewMemorySecrets(), CloudBankURL: "http://api.touge.mom"}); err == nil {
+		t.Fatal("accepted a bank over plain http")
 	}
 }

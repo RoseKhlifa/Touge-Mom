@@ -16,12 +16,17 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	buildinfo "educoder-cli"
 	"educoder-cli/internal/answer"
+	"educoder-cli/internal/cloudbank"
+	"educoder-cli/internal/cloudsync"
+	"educoder-cli/internal/educoder"
 	"educoder-cli/internal/web"
 )
 
@@ -40,6 +45,11 @@ type Options struct {
 	OpenURL func(string) error
 	// Secrets stores the model key. Nil selects the system keychain.
 	Secrets Secrets
+	// CloudBankURL is the shared answer bank; empty selects
+	// cloudbank.DefaultBaseURL, "off" runs without it.
+	CloudBankURL string
+	// Logf records background problems; nil discards them.
+	Logf func(format string, args ...any)
 }
 
 // DefaultDataDir is TougeMom in the user's configuration directory:
@@ -67,6 +77,10 @@ type App struct {
 	mu       sync.Mutex
 	settings settings
 	modelKey string
+
+	// cloud is the shared answer bank; nil when it is turned off.
+	cloud   *cloudsync.Sync
+	sharing atomic.Bool
 }
 
 // Open starts the job system in the data directory and applies the saved
@@ -94,6 +108,17 @@ func Open(opts Options) (*App, error) {
 	if err != nil {
 		return nil, errors.New("读取钥匙串失败")
 	}
+	if saved.InstallID == "" {
+		saved.InstallID = cloudbank.NewInstallID()
+		if err := saveSettings(dir, saved); err != nil {
+			return nil, errors.New("保存设置失败")
+		}
+	}
+	app := &App{secrets: secrets, dir: dir, openURL: opts.OpenURL, settings: saved, modelKey: key}
+	app.sharing.Store(!saved.UploadAnswersOff)
+	if app.cloud, err = openCloud(opts, dir, saved.InstallID, app.sharing.Load); err != nil {
+		return nil, err
+	}
 	cfg := web.DefaultConfig()
 	cfg.StaticDir = opts.StaticDir
 	cfg.StaticFS = opts.StaticFS
@@ -105,25 +130,63 @@ func Open(opts Options) (*App, error) {
 	cfg.ModelConcurrency, cfg.HomeworkParallelism, cfg.CollectionWorkers = 4, 2, 1
 	cfg.ModelBaseURL = saved.ModelBaseURL
 	cfg.TrustedProxies = []netip.Prefix{}
+	if app.cloud != nil {
+		cfg.Shared, cfg.JobGate = app.cloud, app.cloud.Gate
+		cfg.OnLogin = func(_ web.EducoderClient, user educoder.User) {
+			app.cloud.AddIdentity(user.Login, user.RealName, user.Name, strconv.FormatInt(user.UserID, 10))
+		}
+	}
 	runtime, err := web.NewJobRuntime(cfg)
 	if err != nil {
+		app.closeCloud()
 		return nil, err
 	}
 	// Only the key in the keychain counts; an environment variable does not.
 	if err := runtime.SetModel(key, saved.ModelBaseURL); err != nil {
 		_ = runtime.Close(context.Background())
+		app.closeCloud()
 		return nil, err
 	}
 	server := web.NewServer(cfg)
 	server.AttachJobs(runtime)
-	app := &App{server: server, runtime: runtime, secrets: secrets, dir: dir, openURL: opts.OpenURL, settings: saved, modelKey: key}
+	app.server, app.runtime = server, runtime
 	app.window = newWindow(http.HandlerFunc(app.route))
 	return app, nil
+}
+
+// openCloud connects to the shared answer bank. Its outbox lives in the data
+// directory, so results not yet shared survive a restart.
+func openCloud(opts Options, dir, install string, sharing func() bool) (*cloudsync.Sync, error) {
+	base := strings.TrimSpace(opts.CloudBankURL)
+	if strings.EqualFold(base, "off") {
+		return nil, nil
+	}
+	if base == "" {
+		base = cloudbank.DefaultBaseURL
+	}
+	client, err := cloudbank.New(base, buildinfo.Current(), install, nil)
+	if err != nil {
+		return nil, errors.New("云端题库地址无效")
+	}
+	cloud, err := cloudsync.Open(cloudsync.Options{Client: client, Version: buildinfo.Current(), Path: filepath.Join(dir, "cloudsync.sqlite"), Sharing: sharing, Logf: opts.Logf})
+	if err != nil {
+		return nil, errors.New("打开云端题库的待分享记录失败")
+	}
+	return cloud, nil
+}
+
+func (a *App) closeCloud() {
+	if a.cloud != nil {
+		_ = a.cloud.Close()
+	}
 }
 
 // Run performs the periodic work of the service until ctx ends: expired
 // sessions are dropped and jobs Educoder refused are retried.
 func (a *App) Run(ctx context.Context) {
+	if a.cloud != nil {
+		go a.cloud.Run(ctx)
+	}
 	sweep := time.NewTicker(time.Minute)
 	defer sweep.Stop()
 	retry := time.NewTicker(30 * time.Second)
@@ -143,7 +206,12 @@ func (a *App) Run(ctx context.Context) {
 }
 
 // Close stops the job system; running jobs are recorded as interrupted.
-func (a *App) Close(ctx context.Context) error { return a.runtime.Close(ctx) }
+// Results not yet shared stay in the outbox for the next start.
+func (a *App) Close(ctx context.Context) error {
+	err := a.runtime.Close(ctx)
+	a.closeCloud()
+	return err
+}
 
 // Busy reports whether answer jobs are queued or running, which quitting
 // would stop.
@@ -190,6 +258,8 @@ type settingsView struct {
 	Model                modelView `json:"model"`
 	UploadAnswers        bool      `json:"upload_answers"`
 	FirstRunAcknowledged bool      `json:"first_run_acknowledged"`
+	// Cloud is the shared answer bank's state; absent when it is turned off.
+	Cloud *cloudsync.State `json:"cloud,omitempty"`
 }
 
 type modelView struct {
@@ -296,15 +366,21 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	a.modelKey, a.settings = key, next
+	a.sharing.Store(!next.UploadAnswersOff)
 	writeJSON(w, http.StatusOK, a.viewLocked())
 }
 
 func (a *App) viewLocked() settingsView {
-	return settingsView{
+	view := settingsView{
 		Mode: "local", Version: buildinfo.Current(), DataDir: a.dir, SecretStore: a.secrets.Kind(),
 		Model:         modelView{Configured: a.modelKey != "", KeyHint: keyHint(a.modelKey), BaseURL: a.settings.ModelBaseURL},
 		UploadAnswers: !a.settings.UploadAnswersOff, FirstRunAcknowledged: a.settings.FirstRunAcknowledged,
 	}
+	if a.cloud != nil {
+		state := a.cloud.State()
+		view.Cloud = &state
+	}
+	return view
 }
 
 func validAPIKey(value string) bool {

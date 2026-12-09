@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"educoder-cli/internal/answer"
+	"educoder-cli/internal/cloudbank"
 	"educoder-cli/internal/educoder"
 	"educoder-cli/internal/problem"
 	"educoder-cli/internal/questionbank"
@@ -42,7 +43,23 @@ type Config struct {
 	// HomeworkParallelism bounds how many homeworks of one course or all-course
 	// job run at once. Zero keeps the sequential order; at most 4.
 	HomeworkParallelism int
+	// Shared is the desktop client's shared answer bank; nil in the hosted
+	// service, whose own bank is the shared bank.
+	Shared Shared `json:"-"`
 }
+
+// Shared is the shared answer bank (api.touge.mom) of the desktop client:
+// solver.Shared for programming levels plus the objective questions. No
+// method may fail a run, and the reports must not wait for the network.
+type Shared interface {
+	solver.Shared
+	// ObjectiveAnswers returns the bank's confirmed answers by question key.
+	ObjectiveAnswers(ctx context.Context, keys []string) map[string]cloudbank.ObjectiveAnswer
+	// ReportObjective queues the questions of one submission whose outcome
+	// is known.
+	ReportObjective(report cloudbank.ObjectiveReport)
+}
+
 type Request struct {
 	Owner, Course, Game, IdempotencyKey string
 	HomeworkID                          int64
@@ -159,7 +176,7 @@ func New(store *questionbank.Store, provider Provider, cfg Config) *Service {
 			exerciseProvider = limited
 		}
 	}
-	return &Service{store: store, provider: wrapped, exerciseProvider: exerciseProvider, programming: solver.New(store, prog, solver.Config{Timeout: cfg.Timeout, MaxModelCalls: cfg.MaxModelCalls, MaxEvaluations: cfg.MaxEvaluations, EnableProFreshSolve: cfg.EnableProFreshSolve, BudgetMicroUSD: cfg.BudgetMicroUSD, ProviderRetryWait: cfg.ProviderRetryWait}), cfg: cfg, locks: &targetLocks{m: make(map[string]*targetLock)}}
+	return &Service{store: store, provider: wrapped, exerciseProvider: exerciseProvider, programming: solver.New(store, prog, solver.Config{Timeout: cfg.Timeout, MaxModelCalls: cfg.MaxModelCalls, MaxEvaluations: cfg.MaxEvaluations, EnableProFreshSolve: cfg.EnableProFreshSolve, BudgetMicroUSD: cfg.BudgetMicroUSD, ProviderRetryWait: cfg.ProviderRetryWait, Shared: sharedProgramming(cfg.Shared)}), cfg: cfg, locks: &targetLocks{m: make(map[string]*targetLock)}}
 }
 
 // WithProvider returns a service that uses provider (nil for none) for runs
@@ -378,6 +395,7 @@ func objectiveBankInput(snapshot answer.ObjectiveSnapshot, question answer.Objec
 
 func (s *Service) objectiveFixedAnswers(ctx context.Context, snapshot answer.ObjectiveSnapshot, resources []answer.ImageResource, complete bool) ([]string, []answer.Feedback, error) {
 	fixed := make([]string, len(snapshot.Questions))
+	keys := make([]string, len(snapshot.Questions))
 	var references []struct {
 		Position int    `json:"position"`
 		Answer   string `json:"answer"`
@@ -391,6 +409,7 @@ func (s *Service) objectiveFixedAnswers(ctx context.Context, snapshot answer.Obj
 		if !reusable {
 			continue
 		}
+		keys[i] = key
 		answers, lookupErr := s.store.LookupObjectiveAnswersWithContext(ctx, key)
 		if lookupErr != nil && !errors.Is(lookupErr, questionbank.ErrNotFound) {
 			return nil, nil, lookupErr
@@ -401,10 +420,13 @@ func (s *Service) objectiveFixedAnswers(ctx context.Context, snapshot answer.Obj
 				break
 			}
 		}
-		if fixed[i] != "" {
+	}
+	s.sharedObjectiveAnswers(ctx, snapshot, keys, fixed)
+	for i, question := range snapshot.Questions {
+		if keys[i] == "" || fixed[i] != "" {
 			continue
 		}
-		legacy, err := s.store.LookupObjectiveLegacyReferences(ctx, input)
+		legacy, err := s.store.LookupObjectiveLegacyReferences(ctx, objectiveBankInput(snapshot, question, resources, complete))
 		if err != nil && !errors.Is(err, questionbank.ErrNotFound) {
 			return nil, nil, err
 		}
@@ -492,6 +514,7 @@ func (s *Service) recordObjectiveQuestionEvidence(ctx context.Context, client *e
 			return nil, err
 		}
 	}
+	s.reportSharedObjective(snapshot, resources, candidate.Answers, func(i int) bool { return full || results[i].Correct })
 	// The same exact-bound results drive both durable evidence and the next
 	// repair request. A read-only fallback must not disappear from feedback just
 	// because choose_build omitted its test_sets. Hidden standard answers never
@@ -1196,6 +1219,9 @@ func (s *Service) persistScoreFeedbackLocks(ctx context.Context, snapshot answer
 		}
 		if _, err := recordObjectiveBankAnswer(ctx, s.store, objectiveBankInput(snapshot, question, resources, true), value, "score_delta", validation); err != nil {
 			return err
+		}
+		if s.cfg.Shared != nil {
+			s.cfg.Shared.ReportObjective(cloudbank.ObjectiveReport{Items: []cloudbank.ObjectiveResult{{Question: objectiveBankInput(snapshot, question, resources, true), Answer: value, Result: cloudbank.ResultPassed}}})
 		}
 	}
 	return nil

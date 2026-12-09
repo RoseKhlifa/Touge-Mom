@@ -72,7 +72,9 @@ func run(webDir, dataDir string) error {
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	opts := localapp.Options{DataDir: dataDir}
+	// TOUGEMOM_CLOUDBANK_URL points a development build at a test bank, or
+	// turns the bank off with "off".
+	opts := localapp.Options{DataDir: dataDir, CloudBankURL: os.Getenv("TOUGEMOM_CLOUDBANK_URL"), Logf: log.Printf}
 	opts.StaticFS, opts.StaticDir, err = interfaceFiles(webDir)
 	var icon []byte
 	if err == nil {

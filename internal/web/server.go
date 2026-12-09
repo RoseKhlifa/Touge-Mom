@@ -21,6 +21,7 @@ import (
 	buildinfo "educoder-cli"
 	"educoder-cli/internal/avatar"
 	"educoder-cli/internal/educoder"
+	"educoder-cli/internal/taskservice"
 )
 
 const sessionCookieName = "educoder_web_session"
@@ -59,6 +60,16 @@ type Config struct {
 	// StaticFS, when set, replaces StaticDir: the packaged desktop client
 	// carries its interface inside the executable.
 	StaticFS fs.FS
+	// Shared is the desktop client's shared answer bank: runs ask it before
+	// the model and report formal results to it. The hosted service leaves
+	// it nil; its own question bank is the shared bank.
+	Shared taskservice.Shared
+	// JobGate, when set, may refuse new answer jobs with a message for the
+	// student, for example when the shared bank says this client is too old
+	// to work on Educoder safely.
+	JobGate func() error
+	// OnLogin, when set, learns each account that signs in.
+	OnLogin func(client EducoderClient, user educoder.User)
 }
 
 func DefaultConfig() Config {

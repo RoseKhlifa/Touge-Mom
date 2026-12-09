@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"educoder-cli/internal/answer"
+	"educoder-cli/internal/cloudbank"
 	"educoder-cli/internal/educoder"
 	"educoder-cli/internal/problem"
 	"educoder-cli/internal/questionbank"
@@ -80,7 +81,29 @@ type Config struct {
 	// the original problem, without failed source or repair history. Default off.
 	EnableProFreshSolve bool
 	ProviderRetryWait   answer.RetryWait `json:"-"`
+	// Shared is the shared answer bank of the desktop client. A run asks it
+	// before the model and tells it every formal result. The hosted service
+	// leaves it nil: its own bank is the shared bank.
+	Shared Shared `json:"-"`
 }
+
+// Shared is the shared answer bank (api.touge.mom) as the solver sees it.
+// Neither method may fail a run: the bank is a shortcut, never a
+// precondition.
+type Shared interface {
+	// ProgrammingCandidates returns the bank's answers to exactly this
+	// problem, best first, or nothing when it has none or cannot be reached.
+	ProgrammingCandidates(ctx context.Context, ref questionbank.Ref) []cloudbank.ProgrammingCandidate
+	// ReportProgramming queues the result of a formal evaluation. It must not
+	// wait for the network.
+	ReportProgramming(report cloudbank.ProgrammingReport)
+}
+
+// Sources of answers the shared bank supplied, ranked by storedAnswerRank.
+const (
+	SourceCloudVerified    = "cloud:verified"
+	SourceCloudUnconfirmed = "cloud:unconfirmed"
+)
 
 func defaultConfig() Config {
 	return Config{MaxModelCalls: 3, MaxEvaluations: 3, BudgetMicroUSD: 50000, Timeout: 5 * time.Minute,
@@ -234,6 +257,7 @@ func New(store Store, provider answer.Provider, cfg Config) *Service {
 	}
 	d.ProviderRetryWait = cfg.ProviderRetryWait
 	d.EnableProFreshSolve = cfg.EnableProFreshSolve
+	d.Shared = cfg.Shared
 	d.MaxModelCalls = boundedProgrammingLimit(d.MaxModelCalls)
 	d.MaxEvaluations = boundedProgrammingLimit(d.MaxEvaluations)
 	return &Service{store: store, provider: provider, cfg: d, generations: make(map[string]*generationCall), locks: make(map[string]*runtimeLock)}
@@ -597,6 +621,10 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 		}
 	}()
 	target := state.Target
+	if s.cfg.Shared != nil && req.Mode != ModeGenerateOnly {
+		stage(req, "cloud_lookup", "正在查询云端题库")
+		s.adoptShared(ctx, ref)
+	}
 	stage(req, "bank_lookup", "正在查询题库候选")
 	allCandidates, err := s.store.Lookup(ctx, ref)
 	if err != nil {
@@ -1368,6 +1396,9 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			ve := s.store.RecordValidation(cleanup, questionbank.Validation{CandidateID: bankID, Kind: kind, Result: vr, FilesHash: result.CodeHash, SavedFilesHash: savedHash, SubmittedFilesHash: submittedHash, RevisionHash: snap.RevisionHash, ContractHash: snap.ContractHash, Feedback: publicText(eval.Feedback), RunID: result.RunID, Terminal: eval.Completed && ee == nil, Complete: eval.Completed, TestCount: eval.TestCount, PassedCount: eval.PassedCount})
 			cancel()
+			if ve == nil && ee == nil && eval.Completed && !startupFailure {
+				s.reportShared(snap, candidate.Files, kind, eval, bankParent)
+			}
 			if ve != nil {
 				result.Status = "verification_persistence_failed"
 				if ee != nil {
@@ -1632,11 +1663,11 @@ func storedAnswerRank(c questionbank.Candidate, environmentOnlyRejection bool) (
 		return 2, true
 	case c.Status == "candidate":
 		switch {
-		case c.Source == "manual_public_statement" || c.Source == "reviewed_repair" || c.Source == "verified_bank_import":
+		case c.Source == "manual_public_statement" || c.Source == "reviewed_repair" || c.Source == "verified_bank_import" || c.Source == SourceCloudVerified:
 			return 3, true
 		case c.Source == "collection:platform_observed":
 			return 4, true
-		case strings.HasPrefix(c.Source, "external:"):
+		case strings.HasPrefix(c.Source, "external:") || c.Source == SourceCloudUnconfirmed:
 			return 5, true
 		}
 		return 6, true

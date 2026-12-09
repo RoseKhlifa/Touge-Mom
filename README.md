@@ -70,8 +70,9 @@ bash desktop/build/darwin/package.sh
 | 目录 | 内容 |
 | --- | --- |
 | `internal/educoder` | 头歌协议客户端：登录、课程、作业、编程题、选择题、终端题、图形题 |
-| `internal/solver`、`internal/answer`、`internal/problem` | 求解：先查题库，再调用模型生成，自测、正式评测、按反馈修复 |
-| `internal/questionbank` | 本地题库引擎（SQLite） |
+| `internal/solver`、`internal/answer`、`internal/problem` | 求解：先查云端题库，再调用模型生成，自测、正式评测、按反馈修复 |
+| `internal/questionbank` | 本机的做题记录（SQLite）：断点续做、不重复试已经失败的答案 |
+| `internal/cloudbank`、`internal/cloudsync` | 云端题库（api.touge.mom）的接口和客户端的同步：查答案、待分享记录 |
 | `internal/taskservice`、`internal/jobs` | 整份作业、整门课程的调度和进度 |
 | `internal/web`、`web/` | 本地服务接口和界面 |
 | `internal/localapp` | 在自己电脑上运行的单用户版和本机设置 |
@@ -83,7 +84,8 @@ bash desktop/build/darwin/package.sh
 
 - 你的头歌账号、密码和 API key 只保存在你自己的电脑上，不发送给我们。
 - 模型请求从你的电脑直接发给你配置的模型服务。
-- 做通过的答案默认匿名回传到共享题库，帮助后面的同学少花模型费用；回传内容只有答案和评测结果，不含账号、姓名、课堂信息。设置里可以关闭。
+- 每一关先查云端题库，有答案的直接用，不花模型费用。
+- 正式评测的结果默认匿名分享到云端题库，帮助后面的同学少花模型费用；分享的只有题目、答案和评测结果，不含账号、姓名、课堂信息，代码里出现你的姓名或登录名时不分享。设置里可以关闭，关闭后仍然可以查。
 
 ## 开发检查
 

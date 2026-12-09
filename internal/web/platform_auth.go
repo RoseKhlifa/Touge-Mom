@@ -268,6 +268,9 @@ func (s *Server) completeLogin(w http.ResponseWriter, r *http.Request, requestID
 		return ""
 	}
 	s.setSessionCookie(w, sessionID)
+	if s.config.OnLogin != nil {
+		s.config.OnLogin(client, *user)
+	}
 	response := map[string]any{"status": "succeeded", "user": toUserDTO(*user), "platform": principalDTO(principal)}
 	if s.jobs != nil && s.jobs.collect != nil {
 		s.enqueueLoginCollection(ctx, client, sessionJobOwner(Session{User: *user, Principal: principal}))

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"educoder-cli/internal/answer"
+	"educoder-cli/internal/cloudbank"
 	"educoder-cli/internal/educoder"
 	"educoder-cli/internal/problem"
 	"educoder-cli/internal/questionbank"
@@ -77,6 +78,9 @@ type Collector struct {
 	Bank   *questionbank.Store
 	Limits CollectionLimits
 	Now    func() time.Time
+	// Shared, the desktop client's shared answer bank, also receives the
+	// full-score objective answer sheets the scan confirms.
+	Shared Shared
 }
 
 // Scan is sequential. The web runtime additionally reserves one global scan
@@ -647,6 +651,13 @@ func (h *Collector) collectLevel(ctx context.Context, c CollectionReader, owner 
 			receipt.ObjectiveAnswerIDs = append(receipt.ObjectiveAnswerIDs, id)
 		}
 		receipt.Questions = len(snapshot.Questions)
+		if h.Shared != nil {
+			items := make([]cloudbank.ObjectiveResult, len(snapshot.Questions))
+			for i, q := range snapshot.Questions {
+				items[i] = cloudbank.ObjectiveResult{Question: questionbank.ObjectiveQuestionInput{Question: q, Context: context}, Answer: answers[i], Result: cloudbank.ResultPassed}
+			}
+			h.Shared.ReportObjective(cloudbank.ObjectiveReport{Items: items})
+		}
 		return nil
 	default:
 		s.skip("unsupported_task_kind", false)

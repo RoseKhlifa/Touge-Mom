@@ -50,12 +50,13 @@ function text(value: unknown, fallback = ''): string {
 }
 
 function normalizeLocalSettings(value: unknown): LocalSettings {
-  const root = asRecord(value), model = asRecord(root.model);
+  const root = asRecord(value), model = asRecord(root.model), cloud = asRecord(root.cloud);
   return {
     version: text(root.version), dataDir: text(root.data_dir),
     secretStore: root.secret_store === 'memory' ? 'memory' : 'keychain',
     model: { configured: model.configured === true, keyHint: text(model.key_hint), baseUrl: text(model.base_url) },
     uploadAnswers: root.upload_answers !== false, firstRunAcknowledged: root.first_run_acknowledged === true,
+    cloud: { enabled: root.cloud != null, reachable: cloud.reachable !== false, tooOld: cloud.too_old === true, minimumVersion: text(cloud.minimum_version), pending: count(cloud.pending) ?? 0, sent: count(cloud.sent) ?? 0 },
   };
 }
 
