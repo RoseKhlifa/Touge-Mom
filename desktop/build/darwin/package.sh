@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Builds the macOS client into desktop/bin: TougeMom-<version>-macos.dmg with
 # 头歌妈妈.app, one universal program for Apple silicon and Intel Macs running
-# macOS 13 or later. Run on a Mac with Go, Node.js, the Xcode command line
-# tools and the Wails CLI:
+# macOS 13 or later, and TougeMom-<version>-macos.zip with the same app, which
+# the in-app update swaps in (desktop/update). Run on a Mac with Go, Node.js,
+# the Xcode command line tools and the Wails CLI:
 #
 #   go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
 #   bash desktop/build/darwin/package.sh
@@ -46,6 +47,12 @@ plutil -lint "$app/Contents/Info.plist"
 xattr -cr "$app"
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
+
+# The update: the app alone at the top of the zip, as Wails' updater unpacks
+# it; ditto keeps the bundle's links, modes and signature.
+mkdir -p "$bin"
+ditto -c -k --sequesterRsrc --keepParent "$app" "$bin/TougeMom-$version-macos.zip"
+ls -l "$bin/TougeMom-$version-macos.zip"
 
 mkdir -p "$bin" "$work/dmg"
 cp -R "$app" "$work/dmg/"

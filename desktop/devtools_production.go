@@ -2,5 +2,8 @@
 
 package main
 
+// packaged: packages look for updates (updates.go).
+const packaged = true
+
 // browserArgs is empty in packages: nothing may attach to the window's page.
 func browserArgs() []string { return nil }

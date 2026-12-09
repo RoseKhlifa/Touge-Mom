@@ -1,0 +1,361 @@
+name: 在线更新
+
+# A published release reaches the clients' in-app update (desktop/update):
+#   1. its files are copied to Cloudflare R2 (update.touge.mom), which is
+#      faster than GitHub in China; the GitHub release stays the fallback;
+#   2. a manifest naming the version, its notes and each program's size and
+#      SHA-256 is built, signed with the update key, checked against the
+#      public keys built into the client, and published after the files it
+#      names; a copy is attached to the release for when R2 is unreachable.
+# RELEASING.md describes the one-time setup and how to roll a release out.
+#
+# Configuration (a missing piece skips its steps instead of failing):
+#   secrets.R2_ACCOUNT_ID, secrets.R2_ACCESS_KEY_ID, secrets.R2_SECRET_ACCESS_KEY
+#   secrets.TOUGEMOM_UPDATE_SIGNING_KEY   the update key's private half (PEM)
+#   vars.R2_BUCKET            default touge-mom (a variable, not a secret: a
+#                             secret's value is masked everywhere in the logs)
+#   vars.R2_PUBLIC_BASE_URL   default https://update.touge.mom
+#   vars.R2_KEEP_RELEASES     releases kept in R2, default 5; 0 keeps them all
+#   vars.UPDATE_ROLLOUT       share of installations a newly published release
+#                             is offered to, 1-100; unset offers it to all
+#
+# Objects: touge-mom/releases/<tag>/<file> and touge-mom/stable/manifest.json(.sig)
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 要同步的版本标签，例如 v0.1.210
+        required: true
+        type: string
+      publish_manifest:
+        description: 同时发布更新清单（已发布的清单版本更高时保持不变）
+        required: false
+        type: boolean
+        default: false
+      rollout:
+        description: 先推给百分之几的电脑（1-100，空着表示全部）
+        required: false
+        type: string
+        default: ''
+      minimum_version:
+        description: 最低版本，低于它的必须更新（例如 0.1.210，空着表示没有）
+        required: false
+        type: string
+        default: ''
+      disable:
+        description: 暂停自动安装的电脑，用空格分开（windows-amd64 windows-arm64 macos-universal，* 表示全部）
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: 同步到 R2 并发布更新清单
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      R2_BUCKET: ${{ vars.R2_BUCKET || 'touge-mom' }}
+      R2_PUBLIC_BASE_URL: ${{ vars.R2_PUBLIC_BASE_URL || 'https://update.touge.mom' }}
+      R2_KEEP_RELEASES: ${{ vars.R2_KEEP_RELEASES || '5' }}
+      R2_RELEASES_PREFIX: touge-mom/releases
+      R2_MANIFEST_PREFIX: touge-mom/stable
+    steps:
+      - name: 检查配置
+        id: config
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          SIGNING_KEY: ${{ secrets.TOUGEMOM_UPDATE_SIGNING_KEY }}
+          PUBLISH_REQUESTED: ${{ github.event_name == 'release' || inputs.publish_manifest == true }}
+        run: |
+          if ! printf '%s' "$RELEASE_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::版本标签应为 vX.Y.Z，实际是 '${RELEASE_TAG}'"
+            exit 1
+          fi
+          if ! printf '%s' "$R2_KEEP_RELEASES" | grep -Eq '^[0-9]+$'; then
+            echo "::error::R2_KEEP_RELEASES 应为非负整数，实际是 '${R2_KEEP_RELEASES}'"
+            exit 1
+          fi
+          r2=true
+          if [ -z "$R2_ACCOUNT_ID" ] || [ -z "$R2_ACCESS_KEY_ID" ] || [ -z "$R2_SECRET_ACCESS_KEY" ]; then
+            echo "::notice::R2 的密钥没有配齐，跳过同步到 R2。"
+            r2=false
+          fi
+          signing=true
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::notice::没有配置 TOUGEMOM_UPDATE_SIGNING_KEY，跳过更新清单。"
+            signing=false
+          fi
+          {
+            echo "r2=${r2}"
+            echo "signing=${signing}"
+            echo "publish_requested=${PUBLISH_REQUESTED}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: 下载发布文件
+        if: steps.config.outputs.r2 == 'true' || steps.config.outputs.signing == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p assets
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir assets
+          # The manifest is published on its own, never as one of the files.
+          rm -f assets/update-manifest.json assets/update-manifest.json.sig
+          ls -la assets
+          if [ -z "$(ls -A assets)" ]; then
+            echo "::error::${RELEASE_TAG} 没有发布文件。"
+            exit 1
+          fi
+          if [ -f assets/SHA256SUMS.txt ]; then
+            tr -d '\r' < assets/SHA256SUMS.txt > "$RUNNER_TEMP/SHA256SUMS.txt"
+            (cd assets && sha256sum --check --strict "$RUNNER_TEMP/SHA256SUMS.txt")
+          else
+            echo "::warning::${RELEASE_TAG} 没有 SHA256SUMS.txt，跳过校验。"
+          fi
+
+      - name: 上传到 R2
+        if: steps.config.outputs.r2 == 'true'
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        run: |
+          endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          for file in assets/*; do
+            name="$(basename "$file")"
+            case "$name" in
+              *.exe) content_type="application/vnd.microsoft.portable-executable" ;;
+              *.zip) content_type="application/zip" ;;
+              *.dmg) content_type="application/x-apple-diskimage" ;;
+              *.txt) content_type="text/plain; charset=utf-8" ;;
+              *) content_type="application/octet-stream" ;;
+            esac
+            echo "上传 ${name}（${content_type}）"
+            aws s3 cp "$file" "s3://${R2_BUCKET}/${R2_RELEASES_PREFIX}/${RELEASE_TAG}/${name}" \
+              --endpoint-url "$endpoint" --content-type "$content_type" \
+              --cache-control "public, max-age=86400" --no-progress
+          done
+
+      - name: 核对公开地址
+        if: steps.config.outputs.r2 == 'true'
+        run: |
+          # A size that differs means Cloudflare still serves an older copy;
+          # anything else at the HTTP level (such as a challenge for a data
+          # centre address) is only a warning.
+          {
+            echo "### ${RELEASE_TAG} 在 R2 的文件"
+            echo
+            echo "| 文件 | 大小 | 地址 |"
+            echo "|---|---:|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          for file in assets/*; do
+            name="$(basename "$file")"
+            url="${R2_PUBLIC_BASE_URL%/}/${R2_RELEASES_PREFIX}/${RELEASE_TAG}/${name}"
+            expected="$(stat -c %s "$file")"
+            headers="$(curl -sSI --max-time 30 -H 'Cache-Control: no-cache' "$url" || true)"
+            code="$(printf '%s\n' "$headers" | head -n 1 | awk '{print $2}')"
+            actual="$(printf '%s\n' "$headers" | tr -d '\r' | awk 'tolower($1) == "content-length:" {print $2}' | tail -n 1)"
+            if [ "$code" != "200" ]; then
+              echo "::warning::${url} 返回 HTTP ${code:-错误}。"
+            elif [ -n "$actual" ] && [ "$actual" != "$expected" ]; then
+              echo "::error::${url} 的大小是 ${actual}，应为 ${expected}。重新上传过同一版本的话，请在 Cloudflare 清除这个地址的缓存。"
+              status=1
+            fi
+            echo "| ${name} | ${expected} | ${url} |" >> "$GITHUB_STEP_SUMMARY"
+          done
+          exit "$status"
+
+      # The tool is built from the release's own source, so it checks the
+      # signature with the very keys that release's clients trust.
+      - uses: actions/checkout@v7
+        if: steps.config.outputs.signing == 'true'
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          path: src
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        if: steps.config.outputs.signing == 'true'
+        with:
+          go-version-file: src/desktop/go.mod
+          cache: false
+      - name: 编译清单工具
+        id: tool
+        if: steps.config.outputs.signing == 'true'
+        run: |
+          if [ ! -f src/desktop/cmd/update-manifest/main.go ]; then
+            echo "::warning::${RELEASE_TAG} 的源码里没有清单工具，跳过更新清单。"
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          go -C src/desktop build -o "$RUNNER_TEMP/update-manifest" ./cmd/update-manifest
+          echo "available=true" >> "$GITHUB_OUTPUT"
+
+      - name: 生成并签名更新清单
+        id: manifest
+        if: steps.tool.outputs.available == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          R2_ENABLED: ${{ steps.config.outputs.r2 }}
+          PUBLISH_REQUESTED: ${{ steps.config.outputs.publish_requested }}
+          ROLLOUT: ${{ github.event_name == 'release' && vars.UPDATE_ROLLOUT || inputs.rollout }}
+          MINIMUM_VERSION: ${{ inputs.minimum_version }}
+          DISABLE: ${{ inputs.disable }}
+          TOUGEMOM_UPDATE_SIGNING_KEY: ${{ secrets.TOUGEMOM_UPDATE_SIGNING_KEY }}
+        run: |
+          release="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json body,publishedAt,isDraft,isPrerelease,url)"
+          printf '%s' "$release" | jq -r '.body // ""' > "$RUNNER_TEMP/notes.md"
+          # A draft has no publication time yet; it is never published below.
+          published_at="$(printf '%s' "$release" | jq -r '.publishedAt // empty')"
+          published_at="${published_at:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+          draft="$(printf '%s' "$release" | jq -r '.isDraft')"
+          prerelease="$(printf '%s' "$release" | jq -r '.isPrerelease')"
+          page="$(printf '%s' "$release" | jq -r '.url')"
+
+          mirrors=()
+          if [ "$R2_ENABLED" = "true" ]; then
+            mirrors+=(--mirror "${R2_PUBLIC_BASE_URL%/}/${R2_RELEASES_PREFIX}/${RELEASE_TAG}/")
+          fi
+          mirrors+=(--mirror "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/")
+
+          # The tool checks each value; read -a splits without expanding *.
+          options=()
+          if [ -n "$ROLLOUT" ]; then
+            options+=(--rollout "$ROLLOUT")
+          fi
+          if [ -n "$MINIMUM_VERSION" ]; then
+            options+=(--minimum-version "${MINIMUM_VERSION#v}")
+          fi
+          read -r -a kinds <<< "$DISABLE"
+          for kind in "${kinds[@]}"; do
+            options+=(--disable "$kind")
+          done
+
+          mkdir -p manifest
+          "$RUNNER_TEMP/update-manifest" build --assets assets --version "${RELEASE_TAG#v}" \
+            --pub-date "$published_at" --release-page "$page" --notes-file "$RUNNER_TEMP/notes.md" \
+            "${mirrors[@]}" "${options[@]}" --out manifest/update-manifest.json
+          "$RUNNER_TEMP/update-manifest" sign --in manifest/update-manifest.json \
+            --out manifest/update-manifest.json.sig --key-env TOUGEMOM_UPDATE_SIGNING_KEY
+          "$RUNNER_TEMP/update-manifest" verify --in manifest/update-manifest.json --sig manifest/update-manifest.json.sig
+
+          publish="$PUBLISH_REQUESTED"
+          if [ "$draft" = "true" ]; then
+            echo "::notice::${RELEASE_TAG} 还是草稿，不发布更新清单。"
+            publish=false
+          elif [ "$prerelease" = "true" ]; then
+            echo "::notice::${RELEASE_TAG} 是预发布版本，不发布更新清单。"
+            publish=false
+          fi
+          echo "publish=${publish}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### ${RELEASE_TAG} 的更新清单"
+            echo
+            echo "发布：${publish}"
+            echo
+            echo '```json'
+            jq 'del(.notes)' manifest/update-manifest.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: steps.manifest.outcome == 'success'
+        with:
+          name: update-manifest-${{ env.RELEASE_TAG }}
+          path: manifest/
+          retention-days: 30
+
+      - name: 发布清单到 R2
+        if: steps.config.outputs.r2 == 'true' && steps.manifest.outputs.publish == 'true'
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        run: |
+          endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          live="$RUNNER_TEMP/live"
+          mkdir -p "$live"
+          # The published manifest, read from the bucket rather than the cache.
+          for name in manifest.json manifest.json.sig; do
+            if ! aws s3api get-object --endpoint-url "$endpoint" --bucket "$R2_BUCKET" \
+                --key "${R2_MANIFEST_PREFIX}/${name}" "$live/${name}" > /dev/null 2> "$live/${name}.err"; then
+              if grep -q "NoSuchKey" "$live/${name}.err"; then
+                rm -f "$live/${name}"
+              else
+                cat "$live/${name}.err" >&2
+                exit 1
+              fi
+            fi
+          done
+          decision="$("$RUNNER_TEMP/update-manifest" compare --version "${RELEASE_TAG#v}" \
+            --manifest "$live/manifest.json" --sig "$live/manifest.json.sig")"
+          if [ "$decision" != "publish" ]; then
+            echo "::notice::已发布的更新清单版本更高，保持不变。"
+            exit 0
+          fi
+          # The files went up first, so the manifest never names a missing one.
+          aws s3 cp manifest/update-manifest.json.sig "s3://${R2_BUCKET}/${R2_MANIFEST_PREFIX}/manifest.json.sig" \
+            --endpoint-url "$endpoint" --content-type "text/plain; charset=utf-8" --cache-control "no-cache" --no-progress
+          aws s3 cp manifest/update-manifest.json "s3://${R2_BUCKET}/${R2_MANIFEST_PREFIX}/manifest.json" \
+            --endpoint-url "$endpoint" --content-type "application/json; charset=utf-8" --cache-control "no-cache" --no-progress
+          echo "已发布 ${R2_PUBLIC_BASE_URL%/}/${R2_MANIFEST_PREFIX}/manifest.json" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 附加清单到 GitHub 发布
+        if: steps.manifest.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$RELEASE_TAG" manifest/update-manifest.json manifest/update-manifest.json.sig \
+            --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: 清理 R2 里的旧版本
+        if: steps.config.outputs.r2 == 'true' && env.R2_KEEP_RELEASES != '0'
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        run: |
+          endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          # The version the published manifest names stays, however old: the
+          # clients download it from here.
+          live=""
+          if aws s3api get-object --endpoint-url "$endpoint" --bucket "$R2_BUCKET" \
+              --key "${R2_MANIFEST_PREFIX}/manifest.json" "$RUNNER_TEMP/live-manifest.json" > /dev/null 2>&1; then
+            live="v$(jq -r '.version // empty' "$RUNNER_TEMP/live-manifest.json" 2> /dev/null || true)"
+          fi
+          tags="$(aws s3api list-objects-v2 --endpoint-url "$endpoint" --bucket "$R2_BUCKET" \
+            --prefix "${R2_RELEASES_PREFIX}/" --delimiter / --query 'CommonPrefixes[].Prefix' --output text \
+            | tr '\t' '\n' | sed -n "s#^${R2_RELEASES_PREFIX}/\(v[0-9][^/]*\)/\$#\1#p" | sort -V)"
+          total="$(printf '%s\n' "$tags" | sed '/^$/d' | wc -l)"
+          if [ "$total" -le "$R2_KEEP_RELEASES" ]; then
+            echo "R2 里有 ${total} 个版本，全部保留。"
+            exit 0
+          fi
+          printf '%s\n' "$tags" | sed '/^$/d' | head -n "$((total - R2_KEEP_RELEASES))" | while read -r old; do
+            if [ "$old" = "$RELEASE_TAG" ] || [ "$old" = "$live" ]; then
+              echo "保留 ${R2_RELEASES_PREFIX}/${old}/"
+              continue
+            fi
+            echo "删除 ${R2_RELEASES_PREFIX}/${old}/"
+            aws s3 rm "s3://${R2_BUCKET}/${R2_RELEASES_PREFIX}/${old}/" --recursive --endpoint-url "$endpoint"
+          done

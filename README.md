@@ -39,6 +39,9 @@ xattr -dr com.apple.quarantine "/Applications/头歌妈妈.app"
 - 题库里有答案的关卡不需要 key 也能完成；其余的关卡要用 key 调用模型。
 - 在“设置”的“花费上限”里可以限制模型的花费：每次任务默认最多 15 元，每月默认不限。到了上限，需要模型的关卡会停下，题库里有答案的关卡照常做完；调高上限后再执行一次（每月的上限也可以等到下个月），会接着做。金额是按用量和模型价格估算的，实际扣多少以模型平台的账单为准。
 - 程序开着的时候作业会一直做下去。关闭窗口会暂停正在做的作业（关之前会先问你），下次打开并登录后自动接着做，已经满分的关卡不会重做；一周以前暂停的不再接着做。
+- 有新版本时，程序会在后台下载，下载好后窗口上方会提示，点“重启并更新”就装好了，正在做的作业重启后接着做。安装前会核对发布签名，对不上的不会安装。不想自动检查的话，在“设置 → 版本和更新”里关掉，需要时点“检查更新”。
+  - macOS 要把头歌妈妈放在“应用程序”文件夹里，从那里打开才能自动更新。
+  - Windows 免安装版放在没有写入权限的文件夹里时不能自动更新。不能自动更新时，程序会提示你到发布页下载。
 - 数据保存在用户配置目录下的 `TougeMom` 文件夹：Windows 是 `%AppData%\TougeMom`，macOS 是 `~/Library/Application Support/TougeMom`。运行日志是其中的 `client.log`。
 - API key 保存在系统钥匙串里（Windows 凭据管理器、macOS 钥匙串）。
 - 登录一次以后，下次打开会自动登录：程序保存的是头歌的登录状态（不保存密码），加密存在数据目录的 `login.bin`，解密用的钥匙在系统钥匙串里。每次打开先问头歌这份登录还能不能用，不能用就删掉、请你重新登录。点“退出登录”，或在“设置”里关掉“记住登录”，会马上删掉它。在别人也用的电脑上，请关掉“记住登录”。
@@ -55,7 +58,7 @@ cd desktop
 go run .
 ```
 
-窗口用 [Wails v3](https://v3.wails.io) 搭建：Windows 上是 WebView2，macOS 上是 WKWebView。加 `-data 目录` 可以换一个数据目录试用。
+窗口用 [Wails v3](https://v3.wails.io) 搭建：Windows 上是 WebView2，macOS 上是 WKWebView。加 `-data 目录`（或者设环境变量 `TOUGEMOM_DATA_DIR`）可以换一个数据目录试用。
 
 自己打安装包要先装 Wails 命令行，Windows 还要装 [NSIS 3](https://nsis.sourceforge.io/Download)。结果在 `desktop/bin/`：
 
@@ -78,7 +81,7 @@ bash desktop/build/darwin/package.sh
 | `internal/taskservice`、`internal/jobs` | 整份作业、整门课程的调度和进度 |
 | `internal/web`、`web/` | 本地服务接口和界面 |
 | `internal/localapp` | 在自己电脑上运行的单用户版和本机设置 |
-| `desktop/` | 桌面客户端：Wails 窗口，Windows、macOS 的打包脚本（单独的 Go 模块） |
+| `desktop/` | 桌面客户端：Wails 窗口、在线更新（`desktop/update`），Windows、macOS 的打包脚本（单独的 Go 模块） |
 | `cmd/educoder` | 命令行工具 |
 | `docs/` | 头歌各类题型的协议说明 |
 
@@ -87,6 +90,7 @@ bash desktop/build/darwin/package.sh
 - 你的头歌登录状态和 API key 只保存在你自己的电脑上，不发送给我们；头歌密码只用来登录，不保存。
 - 模型请求从你的电脑直接发给你配置的模型服务。
 - 每一关先查云端题库，有答案的直接用，不花模型费用。
+- 检查更新只下载公开的更新清单和安装文件，不发送账号、安装编号或其他个人信息。
 - 正式评测的结果默认匿名分享到云端题库，帮助后面的同学少花模型费用；分享的只有题目、答案和评测结果，不含账号、姓名、课堂信息，代码里出现你的姓名或登录名时不分享。设置里可以关闭，关闭后仍然可以查。
 
 ## 开发检查
@@ -113,7 +117,7 @@ go run ./cmd/educoder --help
 
 ## 参与贡献
 
-见 [CONTRIBUTING.md](CONTRIBUTING.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。问题和建议请提交到 [Issues](https://github.com/RoseKhlifa/Touge-Mom/issues)。
+见 [CONTRIBUTING.md](CONTRIBUTING.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。发布新版本的步骤见 [RELEASING.md](RELEASING.md)。问题和建议请提交到 [Issues](https://github.com/RoseKhlifa/Touge-Mom/issues)。
 
 ## 许可证
 

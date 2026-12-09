@@ -32,6 +32,9 @@ type settings struct {
 	// MonthSpendLimitFen is the most a calendar month may spend; zero is no
 	// limit, the default.
 	MonthSpendLimitFen int64 `json:"month_spend_limit_fen,omitempty"`
+	// AutoUpdateOff stops the automatic checks for updates (updates.go),
+	// which are on by default.
+	AutoUpdateOff bool `json:"auto_update_off,omitempty"`
 }
 
 // defaultSettings are the choices before the student makes any.

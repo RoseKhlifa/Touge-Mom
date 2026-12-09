@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestFitKeepsTheWindowOnScreen(t *testing.T) {
 	for _, tc := range []struct{ want, least, avail, got int }{
@@ -15,5 +19,25 @@ func TestFitKeepsTheWindowOnScreen(t *testing.T) {
 		if got := fit(tc.want, tc.least, tc.avail); got != tc.got {
 			t.Errorf("fit(%d, %d, %d) = %d, want %d", tc.want, tc.least, tc.avail, got, tc.got)
 		}
+	}
+}
+
+func TestTheDataDirectoryGivenWithDataOutlivesARestartIntoAnUpdate(t *testing.T) {
+	t.Setenv(dataDirEnv, "")
+	if got := chooseDataDir(""); got != "" {
+		t.Fatalf("no -data and no environment = %q, want the default", got)
+	}
+	dir := t.TempDir()
+	if got := chooseDataDir(dir); got != dir || os.Getenv(dataDirEnv) != dir {
+		t.Fatalf("-data %s = %q, environment %q", dir, got, os.Getenv(dataDirEnv))
+	}
+	// The version an update starts has no arguments but the environment.
+	if got := chooseDataDir(""); got != dir {
+		t.Fatalf("after the restart = %q, want %q", got, dir)
+	}
+	// A relative directory is made absolute: the new version may start elsewhere.
+	t.Chdir(dir)
+	if got := chooseDataDir("sub"); got != filepath.Join(dir, "sub") {
+		t.Fatalf("-data sub = %q", got)
 	}
 }

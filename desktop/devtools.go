@@ -7,6 +7,10 @@ import (
 	"strconv"
 )
 
+// packaged is false in a development build, which does not look for updates
+// unless TOUGEMOM_UPDATE_URL names a test feed.
+const packaged = false
+
 // browserArgs lets a development build open the window's page to Chrome
 // DevTools Protocol clients: set TOUGEMOM_DEVTOOLS_PORT, for example to 9222.
 // Packages are built with -tags production and never accept this.

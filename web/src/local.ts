@@ -1,7 +1,7 @@
 // The desktop client's own screens: the settings page, the first-run notice
 // and the reminder to add a model key. The hosted web version never shows
 // them; it has no /api/local endpoints.
-import type { LocalSettings, LocalSpending, ModelTestResult } from './types.js';
+import type { LocalSettings, LocalSpending, LocalUpdate, ModelTestResult } from './types.js';
 import { escapeHtml as e, icon } from './ui.js';
 
 /** The client serves its page from this computer; touge.mom never does. */
@@ -10,7 +10,87 @@ export function isLocalHost(hostname: string): boolean {
   return host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1' || host.endsWith('.localhost');
 }
 
-export interface LocalSettingsUi { saving: boolean; testing: boolean; test: ModelTestResult | null; error: string; limitError: string }
+export interface LocalSettingsUi { saving: boolean; testing: boolean; test: ModelTestResult | null; error: string; limitError: string; restarting: boolean }
+
+/** Every release, for a version this program cannot install itself. */
+export const releasesPage = 'https://github.com/RoseKhlifa/Touge-Mom/releases';
+
+/** One line about updates for the settings page. */
+export function updateText(u: LocalUpdate): { text: string; warn: boolean } {
+  const percent = u.total > 0 ? `：${Math.min(100, Math.floor(u.written * 100 / u.total))}%` : '';
+  switch (u.state) {
+    case 'off': return { text: '这个版本不会自动更新，新版本请到发布页下载。', warn: false };
+    case 'idle': return { text: '还没有检查过更新。', warn: false };
+    case 'checking': return { text: '正在检查更新……', warn: false };
+    case 'up_to_date': return { text: '已经是最新版本。', warn: false };
+    case 'downloading': return { text: `正在下载新版本 ${u.version}${percent}`, warn: false };
+    case 'ready': return { text: `新版本 ${u.version} 已经下载好，重启一下就能用。`, warn: false };
+    case 'manual': return { text: `有新版本 ${u.version}，但这里没法自动更新：${u.reason}。`, warn: true };
+    case 'error': return { text: `${u.reason || '更新出了问题，稍后会自动再试'}。`, warn: true };
+  }
+}
+
+/** The release notes, as written, for a version not yet installed. */
+function renderReleaseNotes(u: LocalUpdate): string {
+  const notes = u.notes.trim();
+  return notes ? `<details class="local-release-notes"><summary>${e(u.version)} 更新了什么</summary><div>${e(notes)}</div></details>` : '';
+}
+
+function renderUpdateCard(s: LocalSettings, ui: LocalSettingsUi): string {
+  const u = s.update;
+  if (!u) return `<section class="card local-settings"><h2>关于</h2><p class="subtext">版本 ${e(s.version)} · 数据保存在 ${e(s.dataDir)}</p></section>`;
+  const line = updateText(u);
+  const busy = u.state === 'checking' || u.state === 'downloading' || ui.restarting;
+  const page = u.releasePage || releasesPage;
+  const actions = [
+    u.state === 'ready' ? `<button class="btn red" type="button" data-action="update-apply" ${ui.restarting ? 'disabled' : ''}>${ui.restarting ? '正在重启…' : '重启并更新'}</button>` : '',
+    u.state !== 'off' ? `<button class="btn" type="button" data-action="update-check" ${busy ? 'disabled' : ''}>检查更新</button>` : '',
+    u.state === 'manual' || u.state === 'off' || u.state === 'error' ? `<a class="btn ghost" href="${e(page)}" target="_blank" rel="noopener">打开发布页</a>` : '',
+  ].join('');
+  const auto = u.state === 'off' ? '' : `<label class="local-check"><input type="checkbox" id="local-auto-update" data-action="local-auto-update" ${s.autoUpdate ? 'checked' : ''} ${ui.saving ? 'disabled' : ''}><span>自动检查并下载新版本</span></label>
+    <p class="subtext">下载好以后点“重启并更新”才会安装，正在做的作业会在重启后接着做。安装前会核对发布签名，对不上的不会安装。</p>`;
+  return `<section class="card local-settings" aria-labelledby="local-update-title">
+    <h2 id="local-update-title">版本和更新</h2>
+    <p>当前版本 ${e(u.current || s.version)}。</p>
+    <p class="local-note ${line.warn ? 'warn' : 'ok'}" role="status">${e(line.text)}</p>
+    ${u.state === 'ready' || u.state === 'manual' ? renderReleaseNotes(u) : ''}
+    <div class="local-actions">${actions}</div>
+    ${auto}
+    <p class="subtext">数据保存在 ${e(s.dataDir)}</p>
+  </section>`;
+}
+
+/** What the notice above the work tracks: a restart under way, the version put off with 稍后, and whether the last restart's result was read. */
+export interface UpdateNoteUi { restarting: boolean; later: string; resultSeen: boolean }
+
+/**
+ * The notice above the work: an update downloaded and waiting for a restart,
+ * one that must be installed by hand, or how the last restart into an update
+ * went. Empty when there is nothing to say.
+ */
+export function renderUpdateNote(u: LocalUpdate, busy: boolean, ui: UpdateNoteUi): string {
+  const note = (text: string, buttons: string): string => `<div class="sticky-note local-update-note" role="status">${icon('bang')}<div>${text}</div>${buttons ? `<div class="local-update-actions">${buttons}</div>` : ''}</div>`;
+  const later = (show: boolean): string => show ? '<button class="btn ghost sm" type="button" data-action="update-later">稍后</button>' : '';
+  const page = (href: string): string => `<a class="btn ghost sm" href="${e(href || releasesPage)}" target="_blank" rel="noopener">打开发布页</a>`;
+  if (ui.restarting) return note('正在重启到新版本……', '');
+  if (u.result && !ui.resultSeen) {
+    const seen = '<button class="btn sm" type="button" data-action="update-result-seen">知道了</button>';
+    return u.result.ok
+      ? note(`已经更新到 <b>${e(u.result.version)}</b>。`, seen)
+      : note(`更新到 ${e(u.result.version)} 没有成功，还在用 ${e(u.result.from)}。可以到发布页下载安装包手动更新。`, page(releasesPage) + seen);
+  }
+  const stale = u.required ? '这个版本太旧了，需要更新后才能继续用。' : '';
+  const shown = u.required || ui.later !== u.version;
+  if (u.state === 'ready' && shown) {
+    return note(`${stale}头歌妈妈 <b>${e(u.version)}</b> 已经下载好，重启一下就能用${busy ? '；正在做的作业会在重启后接着做' : ''}。`,
+      `<button class="btn red sm" type="button" data-action="update-apply">重启并更新</button>${later(!u.required)}`);
+  }
+  if (u.state === 'manual' && shown) {
+    return note(`${stale}头歌妈妈有新版本 <b>${e(u.version)}</b>，这里没法自动更新：${e(u.reason)}。`, page(u.releasePage) + later(!u.required));
+  }
+  if (u.state === 'downloading' && u.required) return note(`${stale}正在下载新版本 ${e(u.version)}……`, '');
+  return '';
+}
 
 /** yuan writes an amount in fen as yuan: whole yuan plainly, else to the fen. */
 export function yuan(fen: number): string {
@@ -119,7 +199,7 @@ export function renderLocalSettings(s: LocalSettings, ui: LocalSettingsUi): stri
     <p class="subtext">默认使用 DeepSeek。如果用兼容 DeepSeek 接口的其他服务，在这里填它的地址；留空恢复默认。</p>
     <div class="local-field"><input id="local-base-url" type="url" spellcheck="false" value="${e(model.baseUrl)}" placeholder="https://api.deepseek.com" aria-label="模型接口地址"><button class="btn" type="button" data-action="local-save-base-url" ${ui.saving ? 'disabled' : ''}>保存</button></div>
   </details>
-  <section class="card local-settings"><h2>关于</h2><p class="subtext">版本 ${e(s.version)} · 数据保存在 ${e(s.dataDir)}</p></section>`;
+  ${renderUpdateCard(s, ui)}`;
 }
 
 export function renderFirstRun(title = '欢迎使用头歌妈妈'): string {

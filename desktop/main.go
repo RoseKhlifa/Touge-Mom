@@ -23,15 +23,19 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	buildinfo "educoder-cli"
+	"educoder-cli/desktop/update"
 	"educoder-cli/internal/localapp"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
+	"github.com/wailsapp/wails/v3/pkg/updater"
 )
 
 const (
@@ -47,16 +51,39 @@ const (
 )
 
 func main() {
+	// Wails' updater starts this program again to swap in an update; that
+	// copy does only the swap, before touching the data directory or the log.
+	updater.HandleHelperMode()
 	flags := flag.NewFlagSet(os.Args[0], flag.ContinueOnError)
 	webDir := flags.String("web", "", "界面文件目录（默认用程序内置的界面）")
-	dataDir := flags.String("data", "", "数据目录（默认在用户配置目录下的 TougeMom）")
+	dataDir := flags.String("data", "", "数据目录（默认在用户配置目录下的 TougeMom，或用环境变量 "+dataDirEnv+" 指定）")
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		log.Println("忽略无法识别的参数:", err)
 	}
-	if err := run(*webDir, *dataDir); err != nil {
+	if err := run(*webDir, chooseDataDir(*dataDir)); err != nil {
 		log.Println("头歌妈妈:", err)
 		os.Exit(1)
 	}
+}
+
+// dataDirEnv names the data directory, like -data.
+const dataDirEnv = "TOUGEMOM_DATA_DIR"
+
+// chooseDataDir returns the directory -data names, else the one dataDirEnv
+// names, else "" for the default. A directory given with -data is also put in
+// the environment: the program an update restarts gets no arguments, only the
+// environment (on Windows; macOS opens the new version afresh).
+func chooseDataDir(flagged string) string {
+	if flagged == "" {
+		return strings.TrimSpace(os.Getenv(dataDirEnv))
+	}
+	if abs, err := filepath.Abs(flagged); err == nil {
+		flagged = abs
+	}
+	if err := os.Setenv(dataDirEnv, flagged); err != nil {
+		log.Println("无法记住数据目录:", err)
+	}
+	return flagged
 }
 
 func run(webDir, dataDir string) error {
@@ -211,6 +238,32 @@ func run(webDir, dataDir string) error {
 	})
 	app.Menu.SetApplicationMenu(applicationMenu(quit))
 
+	// The in-app updater (updates.go). The installation's random number,
+	// which places it in a staged rollout, comes from the service.
+	var upd *updates
+	if sources := updateSources(); len(sources) > 0 {
+		feed := &update.Feed{Sources: sources, Keys: update.TrustedKeys(), Kind: update.Kind(runtime.GOOS, runtime.GOARCH), InstallID: func() string {
+			if local != nil {
+				return local.InstallID()
+			}
+			return ""
+		}}
+		if err := app.Updater.Init(updater.Config{CurrentVersion: buildinfo.Current(), Providers: []updater.Provider{feed}}); err != nil {
+			log.Println("无法启用自动更新:", err)
+		} else {
+			upd = newUpdates(app.Updater, dataDir, buildinfo.Current(), installable, log.Printf)
+			upd.allowQuit = quitting.Store
+			feed.Progress = upd.progress
+			opts.Updates = upd
+		}
+	}
+	// This copy holds the single-instance lock now, so nothing it sweeps is
+	// in use.
+	if target, err := updateTarget(); err == nil {
+		sweepUpdateLeftovers(target)
+		recordInstalledVersion(buildinfo.Current())
+	}
+
 	opts.OpenURL = app.Browser.OpenURL
 	if startErr == nil {
 		local, startErr = localapp.Open(opts)
@@ -221,6 +274,9 @@ func run(webDir, dataDir string) error {
 	} else {
 		service = local
 		go local.Run(ctx)
+		if upd != nil {
+			go upd.run(ctx)
+		}
 		log.Printf("头歌妈妈 %s 已启动，数据目录 %s", buildinfo.Current(), dataDir)
 	}
 
@@ -259,6 +315,25 @@ func run(webDir, dataDir string) error {
 	err = app.Run()
 	shutdown()
 	return err
+}
+
+// updateSources are the addresses of the update manifest, tried in order;
+// none turns the updater off. TOUGEMOM_UPDATE_URL points a build at a test
+// feed, or turns updates off with "off". Without it only packages look for
+// updates, and only those that carry the update keys (update/keys.go).
+func updateSources() []string {
+	if len(update.TrustedKeys()) == 0 {
+		return nil
+	}
+	switch env := strings.TrimSpace(os.Getenv("TOUGEMOM_UPDATE_URL")); {
+	case env == "off":
+		return nil
+	case env != "":
+		return []string{env}
+	case !packaged:
+		return nil
+	}
+	return []string{update.ManifestURL(update.DefaultBaseURL), update.GitHubManifestURL}
 }
 
 // fit returns the size a window side should have on a screen side of avail:

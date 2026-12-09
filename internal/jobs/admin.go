@@ -13,7 +13,7 @@ func (m *Manager) AdminList(ctx context.Context, limit int) ([]AdminRecord, erro
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	rows, err := m.db.QueryContext(ctx, `SELECT owner,payload,target,mutating,data FROM async_jobs ORDER BY created_at DESC LIMIT ?`, limit)
+	rows, err := m.db.QueryContext(ctx, `SELECT owner,payload,target,mutating,data FROM async_jobs ORDER BY created_at DESC, rowid DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}

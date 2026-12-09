@@ -1,6 +1,8 @@
 ﻿# Builds the Windows client into desktop/bin:
 #   TougeMom-<version>-windows-setup.exe  installer for x64 and ARM64 Windows 10 and 11
 #   TougeMom-<version>-windows-amd64.exe  the same program, run without installing
+#   TougeMom-<version>-windows-arm64.exe  the ARM64 program; with the x64 one, what
+#                                         the in-app update swaps in (desktop/update)
 # Needs Go 1.27, Node.js, NSIS 3 and the Wails CLI:
 #
 #   go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
@@ -88,6 +90,7 @@ try {
 }
 
 Copy-Item -LiteralPath (Join-Path $work 'TougeMom-amd64.exe') -Destination (Join-Path $bin "TougeMom-$version-windows-amd64.exe") -Force
+Copy-Item -LiteralPath (Join-Path $work 'TougeMom-arm64.exe') -Destination (Join-Path $bin "TougeMom-$version-windows-arm64.exe") -Force
 
 # The installer carries Microsoft's WebView2 bootstrapper for computers
 # without the runtime.

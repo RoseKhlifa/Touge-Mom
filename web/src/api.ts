@@ -9,7 +9,7 @@ import type {
   Homework,
   JobList,
   JobRequest,
-  LocalSettings, LocalSettingsUpdate, ModelTestResult, ResumeStatus,
+  LocalSettings, LocalSettingsUpdate, LocalUpdate, LocalUpdateState, ModelTestResult, ResumeStatus,
   QuestionBankSummary,
   SupportTicket, SupportTicketDetail, TicketCategory, TicketStatus, TicketList, TicketListOptions, TicketCreateRequest, TicketReplyRequest,
   User,
@@ -59,6 +59,21 @@ function normalizeLocalSettings(value: unknown): LocalSettings {
     rememberLogin: root.remember_login === true,
     cloud: { enabled: root.cloud != null, reachable: cloud.reachable !== false, tooOld: cloud.too_old === true, minimumVersion: text(cloud.minimum_version), pending: count(cloud.pending) ?? 0, sent: count(cloud.sent) ?? 0 },
     spending: { taskLimitFen: count(spending.task_limit_fen) ?? 0, monthLimitFen: count(spending.month_limit_fen) ?? 0, monthSpentFen: count(spending.month_spent_fen) ?? null },
+    autoUpdate: root.auto_update === true,
+    update: root.update == null ? null : normalizeLocalUpdate(root.update),
+  };
+}
+
+const updateStates: readonly LocalUpdateState[] = ['off', 'idle', 'checking', 'up_to_date', 'downloading', 'ready', 'manual', 'error'];
+export function normalizeLocalUpdate(value: unknown): LocalUpdate {
+  const root = asRecord(value), result = root.result == null ? null : asRecord(root.result);
+  const page = text(root.release_page);
+  return {
+    state: updateStates.find(state => state === root.state) ?? 'off',
+    current: text(root.current), version: text(root.version), notes: text(root.notes),
+    releasePage: page.startsWith('https://') ? page : '', required: root.required === true,
+    written: count(root.written) ?? 0, total: count(root.total) ?? 0, reason: text(root.reason),
+    result: result ? { ok: result.ok === true, version: text(result.version), from: text(result.from) } : null,
   };
 }
 
@@ -383,6 +398,10 @@ export interface EducoderApi {
   openExternal(url: string): Promise<void>;
   /** Desktop client only: sign in again with the sign-in remembered from the last run. */
   resumeLogin(): Promise<ResumeStatus>;
+  /** Desktop client only: the updater's state, a check now, and a restart into a downloaded update. */
+  localUpdate(): Promise<LocalUpdate>;
+  checkUpdate(): Promise<LocalUpdate>;
+  applyUpdate(): Promise<void>;
   homeworks(courseIdentifier: string): Promise<Homework[]>;
   exercises(courseIdentifier: string): Promise<{ items: Exercise[]; courseIdentifier?: string }>;
   enter(courseIdentifier: string, homeworkId: number): Promise<EnteredTask>;
@@ -536,6 +555,18 @@ export class BrowserApi implements EducoderApi {
 
   async openExternal(url: string): Promise<void> {
     await this.request<unknown>('/api/local/open', { method: 'POST', body: JSON.stringify({ url }) });
+  }
+
+  async localUpdate(): Promise<LocalUpdate> {
+    return normalizeLocalUpdate(await this.request<unknown>('/api/local/update'));
+  }
+
+  async checkUpdate(): Promise<LocalUpdate> {
+    return normalizeLocalUpdate(await this.request<unknown>('/api/local/update/check', { method: 'POST', body: '{}' }));
+  }
+
+  async applyUpdate(): Promise<void> {
+    await this.request<unknown>('/api/local/update/apply', { method: 'POST', body: '{}' });
   }
 
   async resumeLogin(): Promise<ResumeStatus> {

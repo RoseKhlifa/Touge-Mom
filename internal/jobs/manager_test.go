@@ -594,3 +594,42 @@ func TestConcurrentAdmissionAndExecution(t *testing.T) {
 		t.Fatalf("calls=%d max=%d", calls.Load(), max.Load())
 	}
 }
+
+// Jobs submitted in the same tick of the clock, which on Windows is coarse,
+// are still listed newest first: the order they were stored in decides.
+func TestJobsCreatedInTheSameTickAreListedNewestFirst(t *testing.T) {
+	m := testManager(t, Config{Workers: 1, PerOwnerPending: 8})
+	release := make(chan struct{})
+	defer close(release)
+	wait := func(ctx context.Context, _ Request, _ func(Event)) (Outcome, error) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return Outcome{Status: Succeeded}, nil
+	}
+	var ids []string
+	for id := int64(1); id <= 3; id++ {
+		ids = append(ids, submit(t, m, "owner-a", Request{Mode: "submit", Scope: "homework", Course: "COURSE1", HomeworkID: id}, wait).ID)
+	}
+	if _, err := m.db.Exec(`UPDATE async_jobs SET created_at=?`, time.Date(2026, 12, 9, 14, 0, 0, 0, time.UTC).UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	list, err := m.List(context.Background(), "owner-a", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := m.AdminList(context.Background(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 3 || len(admin) != 3 {
+		t.Fatalf("listed %d and %d jobs, want 3", len(list), len(admin))
+	}
+	for i := range 3 {
+		want := ids[2-i]
+		if list[i].ID != want || admin[i].Job.ID != want {
+			t.Fatalf("position %d: %s and %s, want %s (submitted %v)", i, list[i].ID, admin[i].Job.ID, want, ids)
+		}
+	}
+}

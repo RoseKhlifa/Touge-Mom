@@ -1876,6 +1876,24 @@ mark {
 .local-note.warn { background: var(--orange-soft); border: 1px solid var(--orange-line); color: var(--orange-ink); }
 .local-check { display: flex; gap: 10px; align-items: center; font-size: 15px; cursor: pointer; }
 .local-check input { width: 18px; height: 18px; accent-color: var(--red); }
+.local-update-note { align-items: center; }
+.local-update-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; align-self: center; }
+.local-update-actions .btn { margin-left: 0; }
+/* Above the sign-in form too: a version that can no longer sign in must still update. */
+.login-panel .local-update-note { width: min(420px, 100%); flex-wrap: wrap; }
+.login-panel .local-update-note > div:not(.local-update-actions) { flex: 1 1 0; min-width: 0; }
+.login-panel .local-update-actions { flex-basis: 100%; justify-content: flex-end; }
+.local-release-notes { margin-top: 10px; font-size: 14px; }
+.local-release-notes summary { cursor: pointer; color: var(--ink-2); }
+.local-release-notes > div {
+  margin-top: 8px;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  border-left: 3px solid var(--rule-strong);
+  padding: 4px 12px;
+  color: var(--ink-2);
+}
 .local-limits { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin-top: 12px; }
 .local-limit { display: flex; align-items: center; gap: 8px; font-size: 15px; }
 .local-limit input {

@@ -187,7 +187,10 @@ func (m *Manager) List(ctx context.Context, owner string, limit int) ([]Job, err
 	if limit > 100 {
 		limit = 100
 	}
-	rows, err := m.db.QueryContext(ctx, `SELECT owner,payload,target,mutating,data FROM async_jobs WHERE owner=? ORDER BY created_at DESC LIMIT ?`, owner, limit)
+	// Newest first. Jobs submitted back to back can share a creation time,
+	// as Windows' clock is coarse; the order they were stored in (rowid)
+	// settles which is newer.
+	rows, err := m.db.QueryContext(ctx, `SELECT owner,payload,target,mutating,data FROM async_jobs WHERE owner=? ORDER BY created_at DESC, rowid DESC LIMIT ?`, owner, limit)
 	if err != nil {
 		return nil, err
 	}

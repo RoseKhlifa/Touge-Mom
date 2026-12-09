@@ -2071,6 +2071,105 @@ await test('desktop client settings page', async t => {
     assert.doesNotMatch(page.html(), /请填 0 到 10000 之间的金额/);
     assert.match(page.html(), /local-note warn" role="status">本月已花约 20\.13 元，已到每月上限 20 元：需要模型的关卡会停下/);
   });
+  await t.test('the settings page shows the version and updates, checks on request and keeps the automatic checks a setting', async () => {
+    const posts = [];
+    let current = localSettings({ first_run_acknowledged: true, auto_update: true, update: { state: 'up_to_date', current: '0.1.203' } });
+    const page = await app({
+      '/api/local/settings': options => {
+        if (options?.method === 'POST') { const body = JSON.parse(options.body); posts.push(body); current = { ...current, auto_update: body.auto_update }; }
+        return ok(current);
+      },
+      '/api/local/update/check': () => ok({ state: 'checking', current: '0.1.203' }),
+      '/api/local/update': () => ok({ state: 'downloading', current: '0.1.203', version: '0.1.210', written: 512, total: 2048 }),
+    }, { hostname: '127.0.0.1' });
+    page.get('[data-nav="settings"]').dispatch('click'); await settle();
+    assert.match(page.html(), /版本和更新/);
+    assert.match(page.html(), /当前版本 0\.1\.203/);
+    assert.match(page.html(), /已经是最新版本/);
+    assert.doesNotMatch(page.html(), /<h2>关于<\/h2>/);
+    const auto = page.get('#local-auto-update');
+    assert.equal(auto.attributes.checked !== undefined, true);
+    auto.checked = false; auto.dispatch('change'); await settle();
+    assert.deepEqual(posts.at(-1), { auto_update: false });
+
+    page.get('[data-action="update-check"]').dispatch('click'); await settle();
+    assert.equal(page.requests.some(({ url, options }) => url === '/api/local/update/check' && options?.method === 'POST'), true);
+    assert.match(page.html(), /正在检查更新/);
+    assert.equal(page.get('[data-action="update-check"]').attributes.disabled !== undefined, true);
+    // While it checks or downloads the page asks every second.
+    assert.equal([...page.timers.values()].some(timer => timer.delay === 1000), true);
+    await page.tick();
+    assert.match(page.html(), /正在下载新版本 0\.1\.210：25%/);
+
+    // A program that does not update itself says where new versions are.
+    const off = await app({ '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true, update: { state: 'off', current: '0.1.203' } })) }, { hostname: '127.0.0.1' });
+    off.get('[data-nav="settings"]').dispatch('click'); await settle();
+    assert.match(off.html(), /这个版本不会自动更新/);
+    assert.match(off.html(), /href="https:\/\/github\.com\/RoseKhlifa\/Touge-Mom\/releases"/);
+    assert.equal(off.document.querySelector('#local-auto-update'), null);
+    assert.equal([...off.timers.values()].some(timer => timer.delay === 60_000 || timer.delay === 1000), false);
+  });
+  await t.test('an update downloaded in the background asks for a restart, and 稍后 puts it off', async () => {
+    const ready = { state: 'ready', current: '0.1.203', version: '0.1.210', notes: '## 新功能\n- 自动更新 <script>alert(1)</script>', release_page: 'https://github.com/RoseKhlifa/Touge-Mom/releases/tag/v0.1.210' };
+    const page = await app({
+      '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true, auto_update: true, model: { configured: true, key_hint: 'sk-…abcd' }, update: ready })),
+      '/api/local/update/apply': () => ok({ restarting: true }),
+    }, { hostname: '127.0.0.1' });
+    assert.match(page.html(), /头歌妈妈 <b>0\.1\.210<\/b> 已经下载好，重启一下就能用。/);
+    assert.equal([...page.timers.values()].some(timer => timer.delay === 60_000), true);
+    page.get('[data-action="update-later"]').dispatch('click'); await settle();
+    assert.doesNotMatch(page.html(), /已经下载好/);
+    // The settings page still offers it, with the notes as plain text.
+    page.get('[data-nav="settings"]').dispatch('click'); await settle();
+    assert.match(page.html(), /新版本 0\.1\.210 已经下载好/);
+    assert.match(page.html(), /0\.1\.210 更新了什么/);
+    assert.match(page.html(), /&lt;script&gt;/);
+    assert.doesNotMatch(page.html(), /<script>alert/);
+    page.get('[data-action="update-apply"]').dispatch('click'); await settle();
+    assert.equal(page.requests.some(({ url, options }) => url === '/api/local/update/apply' && options?.method === 'POST'), true);
+    assert.match(page.html(), /正在重启…/);
+
+    // Refused: the notice says why and the button comes back.
+    const refused = await app({
+      '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true, model: { configured: true, key_hint: 'sk-…abcd' }, update: ready })),
+      '/api/local/update/apply': () => failure(409, 'UPDATE_NOT_READY', '还没有下载好的更新'),
+    }, { hostname: '127.0.0.1' });
+    refused.get('[data-action="update-apply"]').dispatch('click'); await settle();
+    assert.match(refused.html(), /还没有下载好的更新/);
+    assert.equal(refused.document.querySelector('[data-action="update-apply"]') !== null, true);
+  });
+  await t.test('the sign-in page offers a downloaded update, since an old version may no longer sign in', async () => {
+    const page = await app({
+      '/api/auth/me': () => failure(401, 'AUTH_REQUIRED', '请先登录'),
+      '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true, update: { state: 'ready', current: '0.1.203', version: '0.1.210', required: true } })),
+      '/api/local/update/apply': () => ok({ restarting: true }),
+    }, { hostname: '127.0.0.1' });
+    assert.match(page.html(), /id="login-form"/);
+    assert.match(page.html(), /这个版本太旧了，需要更新后才能继续用。头歌妈妈 <b>0\.1\.210<\/b> 已经下载好/);
+    page.get('[data-action="update-apply"]').dispatch('click'); await settle();
+    assert.equal(page.requests.some(({ url, options }) => url === '/api/local/update/apply' && options?.method === 'POST'), true);
+    assert.match(page.html(), /正在重启到新版本/);
+  });
+  await t.test('a version too old to keep must update, and the next run says how the update went', async () => {
+    const required = await app({ '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true, model: { configured: true, key_hint: 'sk-…abcd' }, update: { state: 'ready', current: '0.1.203', version: '0.1.210', required: true } })) }, { hostname: '127.0.0.1' });
+    assert.match(required.html(), /这个版本太旧了，需要更新后才能继续用。/);
+    assert.equal(required.document.querySelector('[data-action="update-later"]'), null);
+
+    const manual = await app({ '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true, model: { configured: true, key_hint: 'sk-…abcd' }, update: { state: 'manual', current: '0.1.203', version: '0.1.210', reason: '请先把头歌妈妈拖进“应用程序”文件夹，再从那里打开', release_page: 'https://github.com/RoseKhlifa/Touge-Mom/releases/tag/v0.1.210' } })) }, { hostname: '127.0.0.1' });
+    assert.match(manual.html(), /这里没法自动更新：请先把头歌妈妈拖进“应用程序”文件夹，再从那里打开。/);
+    assert.match(manual.html(), /href="https:\/\/github\.com\/RoseKhlifa\/Touge-Mom\/releases\/tag\/v0\.1\.210"/);
+
+    const failed = await app({ '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true, model: { configured: true, key_hint: 'sk-…abcd' }, update: { state: 'idle', current: '0.1.203', result: { ok: false, version: '0.1.210', from: '0.1.203' } } })) }, { hostname: '127.0.0.1' });
+    assert.match(failed.html(), /更新到 0\.1\.210 没有成功，还在用 0\.1\.203/);
+    failed.get('[data-action="update-result-seen"]').dispatch('click'); await settle();
+    assert.doesNotMatch(failed.html(), /没有成功/);
+
+    const done = await app({ '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true, model: { configured: true, key_hint: 'sk-…abcd' }, update: { state: 'idle', current: '0.1.210', result: { ok: true, version: '0.1.210', from: '0.1.203' } } })) }, { hostname: '127.0.0.1' });
+    assert.match(done.html(), /已经更新到 <b>0\.1\.210<\/b>/);
+    // A page from anywhere but https is never linked.
+    const odd = await app({ '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true, model: { configured: true, key_hint: 'sk-…abcd' }, update: { state: 'manual', current: '0.1.203', version: '0.1.210', reason: '这个版本需要从发布页下载安装', release_page: 'javascript:alert(1)' } })) }, { hostname: '127.0.0.1' });
+    assert.doesNotMatch(odd.html(), /javascript:/);
+  });
   await t.test('remembering the sign-in is a setting, and needs the system keychain', async () => {
     const posts = [];
     let current = localSettings({ first_run_acknowledged: true, remember_login: true });

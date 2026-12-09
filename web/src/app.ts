@@ -7,8 +7,8 @@ import { renderUserGuidelines } from './guidelines.js';
 import { CourseDetailsCache, type CourseCacheEvent } from './course-cache.js';
 import { courseRecordIsHistorical, courseTerminalVersion, historicalCourseRecordIds, summarizeCourseWork, type CourseWorkEvidence } from './course-status.js';
 import { renderTickets, renderTicketDetail, type TicketState } from './tickets.js';
-import { isLocalHost, limitValue, parseYuan, renderFirstRun, renderKeyMissingNote, renderLocalSettings, type LocalSettingsUi } from './local.js';
-import type { AdminJob, AdminJobAction, AnswerJob, Course, Exercise, Homework, LocalSettings, LocalSettingsUpdate, User, QuestionBankSummary, DailyServiceSummary, SupportTicketDetail, TicketCategory, TicketStatus } from './types.js';
+import { isLocalHost, limitValue, parseYuan, renderFirstRun, renderKeyMissingNote, renderLocalSettings, renderUpdateNote, type LocalSettingsUi, type UpdateNoteUi } from './local.js';
+import type { AdminJob, AdminJobAction, AnswerJob, Course, Exercise, Homework, LocalSettings, LocalSettingsUpdate, LocalUpdate, User, QuestionBankSummary, DailyServiceSummary, SupportTicketDetail, TicketCategory, TicketStatus } from './types.js';
 
 const root = document.querySelector<HTMLDivElement>('#app');
 if (!root) throw new Error('Missing application root');
@@ -35,7 +35,9 @@ let localSettings: LocalSettings | null = null;
 // the login form; until it says how that went, the form waits.
 let resuming = localCandidate;
 const resumeUnreachable = '暂时连不上头歌，没能恢复上次的登录。';
-const localUi: LocalSettingsUi = { saving: false, testing: false, test: null, error: '', limitError: '' };
+const localUi: LocalSettingsUi = { saving: false, testing: false, test: null, error: '', limitError: '', restarting: false };
+const updateUi: UpdateNoteUi = { restarting: false, later: '', resultSeen: false };
+let updateTimer: ReturnType<typeof setTimeout> | undefined;
 interface TicketScreen extends TicketState { revision: number; detailRevision: number; detailError: string; detailLoading: boolean }
 const emptyTickets = (): TicketScreen => ({ items: [], loading: false, error: '', filter: 'all', nextCursor: '', submitting: false, detail: null, revision: 0, detailRevision: 0, detailError: '', detailLoading: false });
 let userTickets = emptyTickets(), adminTickets = emptyTickets();
@@ -334,7 +336,7 @@ function renderLogin(): string {
     ${renderLoginHero()}
     <ol class="login-steps">${steps.map(([name, title, text], index) => `<li><span class="step-no num">${index + 1}</span><span class="step-mark">${icon(name)}</span><div><b>${title}</b><span>${text}</span></div></li>`).join('')}</ol>
     <ul class="login-trust">${trust.map(item => `<li><span class="tick">${icon('tick')}</span>${item}</li>`).join('')}</ul>
-    <section class="login-panel">${card}
+    <section class="login-panel">${localSettings?.update ? renderUpdateNote(localSettings.update, false, updateUi) : ''}${card}
     <p class="login-aside">${localSettings ? `开源项目，成绩以头歌为准。<br>遇到问题，请到 <a class="link" href="${projectIssues}" target="_blank" rel="noopener noreferrer">GitHub</a> 反馈。` : '独立服务，成绩以头歌为准。<br>遇到问题，登录后可以提交反馈。'}</p></section></main>`;
 }
 function navItem(page: Page, label: string, name: string, badge = 0): string {
@@ -466,7 +468,7 @@ function renderShell(): string {
       </div>
     </header>
     <div class="shell" data-page="${e(state.page)}">
-      <main class="main"><div class="main-in">${state.notice ? `<div class="sticky-note" role="status"><div>${e(state.notice)}</div></div>` : ''}${localSettings && !localSettings.model.configured && state.page !== 'settings' ? renderKeyMissingNote() : ''}${page}${pageFooter()}</div></main>
+      <main class="main"><div class="main-in">${state.notice ? `<div class="sticky-note" role="status"><div>${e(state.notice)}</div></div>` : ''}${localSettings?.update && state.page !== 'settings' ? renderUpdateNote(localSettings.update, activeJobs().length > 0, updateUi) : ''}${localSettings && !localSettings.model.configured && state.page !== 'settings' ? renderKeyMissingNote() : ''}${page}${pageFooter()}</div></main>
       <aside class="side" aria-label="概况">
         <section class="card note side-overview">
           <h3>当前概况</h3>
@@ -2109,6 +2111,11 @@ function bindEvents(): void {
       case 'local-save-base-url': void saveLocal({ model_base_url: document.querySelector<HTMLInputElement>('#local-base-url')?.value.trim() ?? '' }); break;
       case 'local-upload': if (button instanceof HTMLInputElement) void saveLocal({ upload_answers: button.checked }); break;
       case 'local-remember': if (button instanceof HTMLInputElement) void saveLocal({ remember_login: button.checked }); break;
+      case 'local-auto-update': if (button instanceof HTMLInputElement) void saveLocal({ auto_update: button.checked }); break;
+      case 'update-check': void checkUpdate(); break;
+      case 'update-apply': void applyUpdate(); break;
+      case 'update-later': updateUi.later = localSettings?.update?.version ?? ''; render(); break;
+      case 'update-result-seen': updateUi.resultSeen = true; render(); break;
       case 'local-save-limits': {
         const task = parseYuan(document.querySelector<HTMLInputElement>('#local-task-limit')?.value ?? '');
         const month = parseYuan(document.querySelector<HTMLInputElement>('#local-month-limit')?.value ?? '');
@@ -2164,6 +2171,7 @@ async function loadLocal(): Promise<void> {
   if (!localCandidate) return;
   try { localSettings = await api.localSettings(); } catch { return; }
   render();
+  scheduleUpdate();
   if (!localSettings.firstRunAcknowledged && !state.modal) showModal(renderFirstRun(), async () => { closeModal(); await saveLocal({ first_run_acknowledged: true }); });
 }
 async function saveLocal(update: LocalSettingsUpdate): Promise<void> {
@@ -2189,6 +2197,39 @@ async function saveLocal(update: LocalSettingsUpdate): Promise<void> {
     if (limits) localUi.limitError = message; else localUi.error = message;
   } finally {
     localUi.saving = false; render();
+  }
+}
+// The updater's state is asked every minute, and every second while it checks
+// or downloads; the page repaints only when something changed.
+function scheduleUpdate(): void {
+  if (updateTimer !== undefined) clearTimeout(updateTimer);
+  updateTimer = undefined;
+  const update = localSettings?.update;
+  if (!update || update.state === 'off') return;
+  updateTimer = setTimeout(() => { updateTimer = undefined; void loadUpdate(); }, update.state === 'checking' || update.state === 'downloading' ? 1000 : 60_000);
+}
+function showUpdate(update: LocalUpdate): void {
+  if (!localSettings) return;
+  const changed = JSON.stringify(update) !== JSON.stringify(localSettings.update);
+  localSettings = { ...localSettings, update };
+  if (changed) render();
+  scheduleUpdate();
+}
+async function loadUpdate(): Promise<void> {
+  try { showUpdate(await api.localUpdate()); } catch { scheduleUpdate(); }
+}
+async function checkUpdate(): Promise<void> {
+  try { showUpdate(await api.checkUpdate()); } catch { scheduleUpdate(); }
+}
+// Restarting quits this window a moment later; the new version opens in its place.
+async function applyUpdate(): Promise<void> {
+  if (localUi.restarting) return;
+  localUi.restarting = updateUi.restarting = true; render();
+  try { await api.applyUpdate(); }
+  catch (error) {
+    localUi.restarting = updateUi.restarting = false;
+    state.notice = error instanceof ApiRequestError ? error.message : '没能重启到新版本，请稍后再试';
+    render();
   }
 }
 // The desktop client's window cannot open a new tab: an https link goes to

@@ -51,6 +51,9 @@ type Options struct {
 	EducoderURL string
 	// Logf records background problems; nil discards them.
 	Logf func(format string, args ...any)
+	// Updates is the desktop program's updater; nil where the program does
+	// not update itself.
+	Updates Updates
 }
 
 // DefaultDataDir is TougeMom in the user's configuration directory:
@@ -91,6 +94,9 @@ type App struct {
 	// remember mirrors the setting; login is the sign-in kept (login.go).
 	remember atomic.Bool
 	login    loginState
+
+	// updates is the desktop program's updater; nil without one.
+	updates Updates
 }
 
 // Open starts the job system in the data directory and applies the saved
@@ -124,12 +130,15 @@ func Open(opts Options) (*App, error) {
 			return nil, errors.New("保存设置失败")
 		}
 	}
-	app := &App{secrets: secrets, dir: dir, openURL: opts.OpenURL, settings: saved, modelKey: key, logf: opts.Logf}
+	app := &App{secrets: secrets, dir: dir, openURL: opts.OpenURL, settings: saved, modelKey: key, logf: opts.Logf, updates: opts.Updates}
 	if app.logf == nil {
 		app.logf = func(string, ...any) {}
 	}
 	app.sharing.Store(!saved.UploadAnswersOff)
 	app.remember.Store(!saved.RememberLoginOff)
+	if app.updates != nil {
+		app.updates.SetAuto(!saved.AutoUpdateOff)
+	}
 	if app.cloud, err = openCloud(opts, dir, saved.InstallID, app.sharing.Load); err != nil {
 		return nil, err
 	}
@@ -296,7 +305,11 @@ func (a *App) handleLocal(w http.ResponseWriter, r *http.Request) {
 		a.openExternal(w, r)
 	case r.URL.Path == "/api/local/resume" && r.Method == http.MethodPost:
 		a.handleResume(w, r)
-	case r.URL.Path == "/api/local/settings" || r.URL.Path == "/api/local/model-test" || r.URL.Path == "/api/local/open" || r.URL.Path == "/api/local/resume":
+	case r.URL.Path == "/api/local/update" && r.Method == http.MethodGet,
+		(r.URL.Path == "/api/local/update/check" || r.URL.Path == "/api/local/update/apply") && r.Method == http.MethodPost:
+		a.handleUpdate(w, r)
+	case r.URL.Path == "/api/local/settings" || r.URL.Path == "/api/local/model-test" || r.URL.Path == "/api/local/open" || r.URL.Path == "/api/local/resume",
+		r.URL.Path == "/api/local/update" || r.URL.Path == "/api/local/update/check" || r.URL.Path == "/api/local/update/apply":
 		writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "请求方法不支持")
 	default:
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "接口不存在")
@@ -316,6 +329,11 @@ type settingsView struct {
 	RememberLogin bool `json:"remember_login"`
 	// Spending is the model's spending limits and this month's spending.
 	Spending spendingView `json:"spending"`
+	// AutoUpdate is whether the program looks for updates by itself, and
+	// Update the updater's state; absent where the program does not update
+	// itself.
+	AutoUpdate bool          `json:"auto_update"`
+	Update     *UpdateStatus `json:"update,omitempty"`
 	// Cloud is the shared answer bank's state; absent when it is turned off.
 	Cloud *cloudsync.State `json:"cloud,omitempty"`
 }
@@ -353,6 +371,7 @@ type settingsUpdate struct {
 	// The spending limits in fen; zero is no limit.
 	TaskSpendLimitFen  *int64 `json:"task_spend_limit_fen"`
 	MonthSpendLimitFen *int64 `json:"month_spend_limit_fen"`
+	AutoUpdate         *bool  `json:"auto_update"`
 }
 
 func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
@@ -395,6 +414,9 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.RememberLogin != nil {
 		next.RememberLoginOff = !*input.RememberLogin
+	}
+	if input.AutoUpdate != nil {
+		next.AutoUpdateOff = !*input.AutoUpdate
 	}
 	for _, limit := range []struct {
 		value *int64
@@ -448,6 +470,9 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 	a.sharing.Store(!next.UploadAnswersOff)
 	a.remember.Store(!next.RememberLoginOff)
 	a.applySpendLimits(next)
+	if a.updates != nil {
+		a.updates.SetAuto(!next.AutoUpdateOff)
+	}
 	if rememberChanged && next.RememberLoginOff {
 		a.forgetLogin()
 	} else if rememberChanged {
@@ -463,10 +488,15 @@ func (a *App) viewLocked() settingsView {
 		UploadAnswers: !a.settings.UploadAnswersOff, FirstRunAcknowledged: a.settings.FirstRunAcknowledged,
 		RememberLogin: !a.settings.RememberLoginOff && a.secrets.Kind() == "keychain",
 		Spending:      a.spending(a.settings),
+		AutoUpdate:    !a.settings.AutoUpdateOff,
 	}
 	if a.cloud != nil {
 		state := a.cloud.State()
 		view.Cloud = &state
+	}
+	if a.updates != nil {
+		status := a.updates.Status()
+		view.Update = &status
 	}
 	return view
 }

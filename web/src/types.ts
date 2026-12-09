@@ -341,6 +341,32 @@ export interface LocalSettings {
   cloud: LocalCloudState;
   /** The model's spending limits and this month's spending. */
   spending: LocalSpending;
+  /** Whether the program looks for updates by itself. */
+  autoUpdate: boolean;
+  /** The program's updater; null where the program does not update itself. */
+  update: LocalUpdate | null;
+}
+/**
+ * The desktop program's updater: off (this build does not update itself),
+ * idle, checking, up_to_date, downloading, ready (downloaded; a restart
+ * installs it), manual (install it from the release page; reason says why)
+ * or error (reason says what failed; the next check tries again).
+ */
+export type LocalUpdateState = 'off' | 'idle' | 'checking' | 'up_to_date' | 'downloading' | 'ready' | 'manual' | 'error';
+export interface LocalUpdate {
+  state: LocalUpdateState;
+  current: string;
+  /** The newer release; required means the running version must update. */
+  version: string;
+  notes: string;
+  releasePage: string;
+  required: boolean;
+  /** The download's progress in bytes. */
+  written: number;
+  total: number;
+  reason: string;
+  /** How the restart into an update went, in the first run after it. */
+  result: { ok: boolean; version: string; from: string } | null;
 }
 /** Amounts are in fen (0.01 yuan), estimated from the model's prices. */
 export interface LocalSpending {
@@ -377,6 +403,7 @@ export interface LocalSettingsUpdate {
   /** Spending limits in fen; 0 is no limit. */
   task_spend_limit_fen?: number;
   month_spend_limit_fen?: number;
+  auto_update?: boolean;
 }
 export interface ModelTestResult {
   ok: boolean;

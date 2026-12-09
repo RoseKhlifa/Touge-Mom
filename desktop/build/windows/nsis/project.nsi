@@ -106,6 +106,19 @@ Section "uninstall"
     ## Only what the installer put there: the folder may hold the student's
     ## own files if they chose it.
     Delete "$INSTDIR\${PRODUCT_EXECUTABLE}"
+    ## What in-app updates leave beside it (desktop/updates_files.go): the
+    ## replaced program renamed aside, the backup of a swap, and downloads
+    ## that were never installed.
+    Delete "$INSTDIR\${PRODUCT_EXECUTABLE}.old.*"
+    Delete "$INSTDIR\${PRODUCT_EXECUTABLE}.bak"
+    FindFirst $0 $1 "$INSTDIR\wails-update-*"
+    update_leftovers:
+        StrCmp $1 "" update_leftovers_done
+        RMDir /r "$INSTDIR\$1"
+        FindNext $0 $1
+        Goto update_leftovers
+    update_leftovers_done:
+    FindClose $0
     Delete "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk"
     Delete "$DESKTOP\${INFO_PRODUCTNAME}.lnk"
     !insertmacro wails.deleteUninstaller

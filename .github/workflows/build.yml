@@ -1,7 +1,9 @@
 name: 构建
 
 # Tests every change; builds the Windows and macOS clients for each push to
-# main and each tag; a v* tag also gets a draft release with the files.
+# main and each tag; a v* tag also gets a draft release with the files and
+# their SHA-256 sums. Publishing the draft starts update.yml, which hands the
+# release to the clients' in-app update.
 
 on:
   push:
@@ -119,7 +121,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: TougeMom-macos
-          path: desktop/bin/TougeMom-*.dmg
+          path: |
+            desktop/bin/TougeMom-*.dmg
+            desktop/bin/TougeMom-*.zip
           if-no-files-found: error
           retention-days: 14
 
@@ -135,6 +139,10 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: 校验和
+        run: |
+          (cd dist && sha256sum TougeMom-* > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
       - name: 创建草稿
         env:
           GH_TOKEN: ${{ github.token }}
@@ -142,4 +150,4 @@ jobs:
           gh release create "$GITHUB_REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" --draft \
             --title "头歌妈妈 ${GITHUB_REF_NAME#v}" \
-            --notes "Windows 下载 setup.exe 安装（不想安装的话用 windows-amd64.exe 直接运行），macOS 下载 dmg。第一次打开的方法见 README：安装包没有代码签名，Windows 会提示“Windows 已保护你的电脑”，macOS 要在“隐私与安全性”里允许打开。"
+            --notes "Windows 下载 setup.exe 安装（不想安装的话用 windows-amd64.exe 直接运行），macOS 下载 dmg。第一次打开的方法见 README：安装包没有代码签名，Windows 会提示“Windows 已保护你的电脑”，macOS 要在“隐私与安全性”里允许打开。已经装了头歌妈妈的电脑会自动下载这个版本，点“重启并更新”即可；windows-arm64.exe 和 macos.zip 是给自动更新用的。"
