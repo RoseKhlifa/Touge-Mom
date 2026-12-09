@@ -1,6 +1,9 @@
 name: 在线更新
 
-# A published release reaches the clients' in-app update (desktop/update):
+# A published release reaches the clients' in-app update (desktop/update).
+# This runs when a person publishes a release, and when build.yml publishes
+# one from a tag with notes (a release its token publishes starts nothing by
+# itself, so build.yml starts this workflow):
 #   1. its files are copied to Cloudflare R2 (update.touge.mom), which is
 #      faster than GitHub in China; the GitHub release stays the fallback;
 #   2. a manifest naming the version, its notes and each program's size and
@@ -218,7 +221,9 @@ jobs:
           TOUGEMOM_UPDATE_SIGNING_KEY: ${{ secrets.TOUGEMOM_UPDATE_SIGNING_KEY }}
         run: |
           release="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json body,publishedAt,isDraft,isPrerelease,url)"
-          printf '%s' "$release" | jq -r '.body // ""' > "$RUNNER_TEMP/notes.md"
+          # The clients show what changed, not how to install (build.yml puts
+          # that after the marker).
+          printf '%s' "$release" | jq -r '.body // ""' | sed '/^<!-- install -->/,$d' > "$RUNNER_TEMP/notes.md"
           # A draft has no publication time yet; it is never published below.
           published_at="$(printf '%s' "$release" | jq -r '.publishedAt // empty')"
           published_at="${published_at:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"

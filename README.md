@@ -3,7 +3,7 @@
 帮你完成头歌（Educoder）课程作业的开源工具。它会读取你的课程和作业，优先使用已经验证过的答案；题库里没有的题，用你自己配置的大模型生成答案，然后自测、提交，并核对每一关是否拿到分数。
 
 > [!NOTE]
-> Windows、macOS 安装包正在测试，发布后会在本仓库的 Releases 提供。现在可以按下面的步骤从源码运行。
+> 安装包在本仓库的 [Releases](https://github.com/RoseKhlifa/Touge-Mom/releases) 下载。macOS 版还没有在很多电脑上试过，遇到问题请到 [Issues](https://github.com/RoseKhlifa/Touge-Mom/issues) 反馈。
 > 不想自己配置 API key 的同学，可以使用 [touge.mom](https://touge.mom) 的网页版。
 
 ## 安装

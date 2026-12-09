@@ -1,9 +1,11 @@
 name: 构建
 
 # Tests every change; builds the Windows and macOS clients for each push to
-# main and each tag; a v* tag also gets a draft release with the files and
-# their SHA-256 sums. Publishing the draft starts update.yml, which hands the
-# release to the clients' in-app update.
+# main and each tag. A v* tag also gets a release with the files and their
+# SHA-256 sums: an annotated tag's message is the release notes, and such a
+# release is published at once and handed to update.yml, which brings it to
+# the clients' in-app update; a tag without notes gets a draft, which starts
+# update.yml when a person publishes it (RELEASING.md).
 
 on:
   push:
@@ -128,12 +130,15 @@ jobs:
           retention-days: 14
 
   release:
-    name: 草稿发布
+    name: 发布
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [test, windows, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # To start update.yml: a release this workflow's token publishes
+      # starts no other workflow by itself.
+      actions: write
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -143,11 +148,41 @@ jobs:
         run: |
           (cd dist && sha256sum TougeMom-* > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
-      - name: 创建草稿
+      - name: 发布
         env:
           GH_TOKEN: ${{ github.token }}
+          ROLLOUT: ${{ vars.UPDATE_ROLLOUT }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --repo "$GITHUB_REPOSITORY" --draft \
-            --title "头歌妈妈 ${GITHUB_REF_NAME#v}" \
-            --notes "Windows 下载 setup.exe 安装（不想安装的话用 windows-amd64.exe 直接运行），macOS 下载 dmg。第一次打开的方法见 README：安装包没有代码签名，Windows 会提示“Windows 已保护你的电脑”，macOS 要在“隐私与安全性”里允许打开。已经装了头歌妈妈的电脑会自动下载这个版本，点“重启并更新”即可；windows-arm64.exe 和 macos.zip 是给自动更新用的。"
+          # The release notes are the annotated tag's message. When they
+          # cannot be read the release stays a draft, the cautious outcome.
+          ref="repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME"
+          notes=""
+          if [ "$(gh api "$ref" --jq '.object.type')" = "tag" ]; then
+            notes="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$(gh api "$ref" --jq '.object.sha')" --jq '.message')"
+          fi
+          # How to install follows the marker, which update.yml cuts off: the
+          # clients show only what changed.
+          {
+            if [ -n "$(printf '%s' "$notes" | tr -d '[:space:]')" ]; then
+              printf '%s\n\n' "$notes"
+            fi
+            echo '<!-- install -->'
+            echo '### 下载'
+            echo
+            echo '- Windows 10、11：下载 `setup.exe` 安装，x64 和 ARM 电脑都用这一个；不想安装的话，下载 `windows-amd64.exe` 直接运行。'
+            echo '- macOS 13 或更新：下载 `dmg`，把头歌妈妈拖进“应用程序”。'
+            echo "- 安装包没有代码签名，第一次打开的方法见 [README](https://github.com/${GITHUB_REPOSITORY}#安装)。"
+            echo '- 已经装了头歌妈妈的电脑会自动下载这个版本，点“重启并更新”即可。`windows-arm64.exe` 和 `macos.zip` 是给自动更新用的。'
+          } > "$RUNNER_TEMP/body.md"
+          title="头歌妈妈 ${GITHUB_REF_NAME#v}"
+          if [ -n "$(printf '%s' "$notes" | tr -d '[:space:]')" ]; then
+            gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "$title" --notes-file "$RUNNER_TEMP/body.md"
+            gh workflow run update.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
+              -f tag="$GITHUB_REF_NAME" -f publish_manifest=true -f rollout="$ROLLOUT"
+            echo "已发布 ${GITHUB_REF_NAME}，并启动了“在线更新”。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+              --title "$title" --notes-file "$RUNNER_TEMP/body.md"
+            echo "已建草稿 ${GITHUB_REF_NAME}：把更新说明写在 <!-- install --> 上面，然后发布，“在线更新”会自动开始。" >> "$GITHUB_STEP_SUMMARY"
+          fi
