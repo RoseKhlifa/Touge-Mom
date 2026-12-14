@@ -1,0 +1,101 @@
+/* LXGW WenKai Mono v1.250 (SIL OFL 1.1, see OFL.txt), cut to the characters numbers, versions,
+   amounts and paths use, by scripts/cut-mono-font.py from the
+   lxgw-wenkai-webfont package. */
+@font-face {
+  font-family: 'LXGW WenKai Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('./lxgwwenkaimono-regular-1.woff2') format('woff2');
+  unicode-range: U+60;
+}
+
+@font-face {
+  font-family: 'LXGW WenKai Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('./lxgwwenkaimono-regular-2.woff2') format('woff2');
+  unicode-range: U+5e;
+}
+
+@font-face {
+  font-family: 'LXGW WenKai Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('./lxgwwenkaimono-regular-3.woff2') format('woff2');
+  unicode-range: U+24;
+}
+
+@font-face {
+  font-family: 'LXGW WenKai Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('./lxgwwenkaimono-regular-4.woff2') format('woff2');
+  unicode-range: U+23, U+3d;
+}
+
+@font-face {
+  font-family: 'LXGW WenKai Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('./lxgwwenkaimono-regular-5.woff2') format('woff2');
+  unicode-range: U+26, U+3c, U+d7;
+}
+
+@font-face {
+  font-family: 'LXGW WenKai Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('./lxgwwenkaimono-regular-6.woff2') format('woff2');
+  unicode-range: U+7e, U+2026;
+}
+
+@font-face {
+  font-family: 'LXGW WenKai Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('./lxgwwenkaimono-regular-7.woff2') format('woff2');
+  unicode-range: U+25;
+}
+
+@font-face {
+  font-family: 'LXGW WenKai Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('./lxgwwenkaimono-regular-8.woff2') format('woff2');
+  unicode-range: U+2b, U+40;
+}
+
+@font-face {
+  font-family: 'LXGW WenKai Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('./lxgwwenkaimono-regular-9.woff2') format('woff2');
+  unicode-range: U+4e;
+}
+
+@font-face {
+  font-family: 'LXGW WenKai Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('./lxgwwenkaimono-regular-10.woff2') format('woff2');
+  unicode-range: U+3e, U+5f, U+7c;
+}
+
+@font-face {
+  font-family: 'LXGW WenKai Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('./lxgwwenkaimono-regular-11.woff2') format('woff2');
+  unicode-range: U+20-22, U+27-2a, U+2c-3b, U+3f, U+41-4d, U+4f-5d, U+61-7b, U+7d, U+b7, U+2014;
+}

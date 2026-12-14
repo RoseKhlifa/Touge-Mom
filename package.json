@@ -1,6 +1,6 @@
 {
   "name": "educoder-workbench",
-  "version": "0.1.208",
+  "version": "0.1.209",
   "private": true,
   "type": "module",
   "description": "Browser TypeScript workbench for the Go Educoder service",
@@ -9,12 +9,26 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.web.json",
-    "test": "npm run build && node web/check.mjs",
-    "typecheck": "tsc --noEmit -p tsconfig.web.json",
+    "test": "npm run build && node web/check.mjs && npm run ui:test",
+    "typecheck": "tsc --noEmit -p tsconfig.web.json && npm run ui:typecheck",
     "web:build": "npm run build",
-    "web:check": "npm test"
+    "web:check": "npm test",
+    "ui:dev": "vite --config ui/vite.config.ts",
+    "ui:build": "tsc -p ui/tsconfig.json && vite build --config ui/vite.config.ts",
+    "ui:test": "vitest run --config ui/vite.config.ts",
+    "ui:typecheck": "tsc -p ui/tsconfig.json"
   },
   "devDependencies": {
-    "typescript": "^6.0.0"
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "typescript": "^6.0.0",
+    "vite": "^8.3.8",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zustand": "^5.1.0"
   }
 }

@@ -25,6 +25,9 @@ type staticAsset struct {
 	body, gzip []byte
 	kind, etag string
 	modified   time.Time
+	// immutable marks a file whose URL changes whenever its content does, so
+	// clients may keep it for a year.
+	immutable bool
 }
 
 type staticHandler map[string]staticAsset
@@ -101,7 +104,13 @@ func newStaticHandler(dir string) http.Handler { return newStaticFiles(diskFiles
 // directory: the packaged desktop client embeds it.
 func newStaticHandlerFS(fsys fs.FS) http.Handler { return newStaticFiles(fsFiles{fsys}) }
 
+// viteManifest marks the output of a Vite build (the interface in ui/).
+const viteManifest = ".vite/manifest.json"
+
 func newStaticFiles(files staticFiles) http.Handler {
+	if _, _, ok := files.read(viteManifest); ok {
+		return newViteFiles(files)
+	}
 	assets := staticHandler{}
 	load := func(name, kind string) {
 		body, modified, ok := files.read(name)
@@ -166,12 +175,26 @@ func newStaticFiles(files staticFiles) http.Handler {
 			// representation ETag instead of If-Modified-Since.
 			asset.modified = time.Time{}
 		}
-		// woff2 payloads are already Brotli-compressed internally. A gzip copy of
-		// the whole subset set would cost another ~9 MB of resident memory plus
-		// the boot CPU to produce it, for no transfer win, so these assets keep
-		// only their identity body; ServeHTTP treats a missing gzip copy as
-		// "serve identity".
-		if fontContentType(strings.TrimPrefix(name, "/")) != "font/woff2" {
+		// The webfont package is vendored per release and its subset slices
+		// never change in place, so clients may keep them for a year instead
+		// of revalidating ~200 files. An upgrade must therefore be published
+		// under a new /fonts/<package>/ directory, since these URLs carry no
+		// revision.
+		asset.immutable = strings.HasPrefix(name, "/fonts/")
+		assets[name] = asset
+	}
+	return assets.finish()
+}
+
+// finish adds each file's gzip copy and strong ETag.
+func (s staticHandler) finish() staticHandler {
+	for name, asset := range s {
+		// woff2 payloads are already Brotli-compressed internally. A gzip copy
+		// of the whole font subset set would cost another ~9 MB of resident
+		// memory plus the boot CPU to produce it, for no transfer win, so these
+		// assets keep only their identity body; ServeHTTP treats a missing
+		// gzip copy as "serve identity".
+		if asset.kind != "font/woff2" {
 			var compressed bytes.Buffer
 			zw := gzip.NewWriter(&compressed)
 			_, _ = zw.Write(asset.body)
@@ -179,9 +202,60 @@ func newStaticFiles(files staticFiles) http.Handler {
 			asset.gzip = compressed.Bytes()
 		}
 		asset.etag = fmt.Sprintf("%x", sha256.Sum256(asset.body))
-		assets[name] = asset
+		s[name] = asset
 	}
-	return assets
+	return s
+}
+
+// newViteFiles serves a Vite build: index.html, and the files the build
+// wrote to assets/, whose names carry a hash of their content. Anything
+// else in the build directory, the manifest included, stays private.
+func newViteFiles(files staticFiles) http.Handler {
+	assets := staticHandler{}
+	body, _, ok := files.read("index.html")
+	if !ok {
+		return assets
+	}
+	files.walk("assets", func(name string) {
+		kind := viteAssetType(name)
+		if kind == "" {
+			return
+		}
+		if body, modified, ok := files.read(name); ok {
+			assets["/"+name] = staticAsset{body: body, kind: kind, modified: modified, immutable: true}
+		}
+	})
+	// index.html names every script and stylesheet by its hash, so its own
+	// hash changes with any of them.
+	revision := fmt.Sprintf("%x", sha256.Sum256(body))[:16]
+	assets["/index.html"] = staticAsset{body: versionEntryHTML(body, revision), kind: "text/html; charset=utf-8"}
+	return assets.finish()
+}
+
+// viteAssetType is the content type of a file Vite wrote to assets/, or ""
+// for anything that is not a public build output.
+func viteAssetType(name string) string {
+	if !strings.HasPrefix(name, "assets/") || strings.ContainsAny(name, `\:`) {
+		return ""
+	}
+	for _, segment := range strings.Split(name, "/") {
+		if segment == "" || strings.HasPrefix(segment, ".") {
+			return ""
+		}
+	}
+	switch path.Ext(name) {
+	case ".js":
+		return "text/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".woff2":
+		return "font/woff2"
+	case ".png":
+		return "image/png"
+	case ".svg":
+		return "image/svg+xml"
+	}
+	return ""
 }
 
 var publicEntryAsset = regexp.MustCompile(`(?:src|href)=["']([^"']+)["']`)
@@ -459,14 +533,11 @@ func (s staticHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", asset.kind)
-	// Filenames are not content hashed. Revalidate on every navigation while
-	// allowing a 304 for unchanged files after a release or browser refresh.
+	// Revalidate on every navigation while allowing a 304 for unchanged files
+	// after a release or browser refresh; only files whose URL changes with
+	// their content are kept without asking.
 	cache := "no-cache"
-	if strings.HasPrefix(name, "/fonts/") {
-		// The webfont package is vendored per release and its subset slices never
-		// change in place, so clients may keep them for a year instead of
-		// revalidating ~200 files. An upgrade must therefore be published under a
-		// new /fonts/<package>/ directory, since these URLs carry no revision.
+	if asset.immutable {
 		cache = "public, max-age=31536000, immutable"
 	}
 	w.Header().Set("Cache-Control", cache)

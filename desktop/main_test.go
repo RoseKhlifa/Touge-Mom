@@ -1,9 +1,12 @@
 package main
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/fstest"
 )
 
 func TestFitKeepsTheWindowOnScreen(t *testing.T) {
@@ -39,5 +42,54 @@ func TestTheDataDirectoryGivenWithDataOutlivesARestartIntoAnUpdate(t *testing.T)
 	t.Chdir(dir)
 	if got := chooseDataDir("sub"); got != filepath.Join(dir, "sub") {
 		t.Fatalf("-data sub = %q", got)
+	}
+}
+
+func TestTheWindowTakesTheWorkbenchOrTheClientInterface(t *testing.T) {
+	workbench := fstest.MapFS{"dist/app.js": {}, "index.html": {}, "assets/brand-logo.png": {Data: []byte("logo")}}
+	client := fstest.MapFS{".vite/manifest.json": {Data: []byte("{}")}, "index.html": {}, "assets/brand-logo-Ab12Cd34.png": {Data: []byte("hashed logo")}}
+	for name, tc := range map[string]struct {
+		files      fs.FS
+		built, bar bool
+		logo       string
+	}{
+		"workbench": {workbench, true, false, "logo"},
+		"client":    {client, true, true, "hashed logo"},
+		"empty":     {fstest.MapFS{"index.html": {}}, false, false, ""},
+	} {
+		if got := builtInterface(tc.files); got != tc.built {
+			t.Errorf("%s: builtInterface = %v, want %v", name, got, tc.built)
+		}
+		if got := drawsTitleBar(tc.files, ""); got != tc.bar {
+			t.Errorf("%s: drawsTitleBar = %v, want %v", name, got, tc.bar)
+		}
+		logo, err := readIcon(tc.files, "")
+		if tc.logo == "" {
+			if !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("%s: readIcon error = %v, want not exist", name, err)
+			}
+		} else if err != nil || string(logo) != tc.logo {
+			t.Errorf("%s: readIcon = %q, %v, want %q", name, logo, err, tc.logo)
+		}
+	}
+}
+
+func TestWebTakesTheClientInterfaceBuild(t *testing.T) {
+	dir := t.TempDir()
+	if _, _, err := interfaceFiles(dir); err == nil {
+		t.Fatal("an empty directory was taken for an interface")
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".vite"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".vite", "manifest.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	files, got, err := interfaceFiles(dir)
+	if err != nil || files != nil || got != dir {
+		t.Fatalf("interfaceFiles(%s) = %v, %q, %v", dir, files, got, err)
+	}
+	if !drawsTitleBar(nil, dir) {
+		t.Fatal("the client interface on disk does not draw its title bar")
 	}
 }

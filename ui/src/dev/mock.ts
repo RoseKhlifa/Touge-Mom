@@ -1,0 +1,268 @@
+// Sample data for working on the interface without an Educoder account:
+// ?mock=run (a task under way, an update downloaded), nokey, done, first,
+// signedout or empty. Only development builds contain this file.
+import { ApiRequestError, type EducoderApi, type WechatLoginResult, type WechatLoginStart } from '../../../web/src/api';
+import type {
+  AnswerJob, Course, Exercise, Homework, JobList, JobRequest, LocalSettings, LocalSettingsUpdate, LocalUpdate, ModelTestResult, ProgressItem, ResumeStatus, User,
+} from '../../../web/src/types';
+
+type Mark = 'ok' | 'warn' | '';
+interface Sample { course: string; id: number; name: string; deadline: string; levels: Mark[]; titles: string[] }
+
+const courses: Course[] = [
+  { identifier: 'ds2026', name: '数据结构与算法', teacherName: '示例教师', studentCount: 126 },
+  { identifier: 'os2026', name: '操作系统原理', teacherName: '示例教师', studentCount: 98 },
+  { identifier: 'db2026', name: '数据库系统', teacherName: '示例教师', studentCount: 73 },
+];
+
+const plan: [string, number, string, string, number][] = [
+  ['ds2026', 101, '顺序表与链表', '2026-12-20 23:59', 6], ['ds2026', 102, '栈与队列应用', '2026-12-24 23:59', 5],
+  ['ds2026', 103, '二叉树遍历', '2026-12-27 23:59', 4], ['ds2026', 104, '图的最短路径', '2026-12-31 23:59', 6],
+  ['os2026', 201, '进程调度实验', '2026-12-18 23:59', 5], ['os2026', 202, '虚拟内存实验', '2026-12-22 23:59', 4],
+  ['os2026', 203, '文件系统实验', '2026-12-29 23:59', 5],
+  ['db2026', 301, 'SQL 查询实验', '2026-12-21 23:59', 8], ['db2026', 302, '事务与隔离级别', '2026-12-30 23:59', 3],
+];
+const levelNames = ['建表与插入', '按条件查询', '排序与分组', '多表连接', '子查询', '视图', '索引', '综合练习'];
+
+const starts: Record<string, Record<number, string>> = {
+  run: { 201: 'ooooo', 101: 'oooooo', 301: 'oooooooo', 202: 'oowo', 102: 'oo___' },
+  nokey: { 101: 'oooooo' },
+};
+
+const sleep = (ms: number): Promise<void> => new Promise(resolve => window.setTimeout(resolve, ms));
+const iso = (msAgo: number): string => new Date(Date.now() - msAgo).toISOString();
+const minutes = 60_000, hours = 60 * minutes, days = 24 * hours;
+
+export function sampleApi(scene: string): EducoderApi {
+  const samples: Sample[] = plan.map(([course, id, name, deadline, count]) => {
+    const marks = scene === 'done' ? 'o'.repeat(count) : starts[scene]?.[id] ?? '_'.repeat(count);
+    return {
+      course, id, name, deadline,
+      levels: [...marks.padEnd(count, '_')].map(ch => (ch === 'o' ? 'ok' : ch === 'w' ? 'warn' : '')),
+      titles: Array.from({ length: count }, (_, index) => levelNames[(id + index) % levelNames.length]),
+    };
+  });
+  const byId = new Map(samples.map(sample => [sample.id, sample]));
+  const first = scene === 'first';
+  let signed = !first && scene !== 'signedout';
+  const user: User = { login: 'sample-student', name: '示例同学' };
+  let jobSeq = 10;
+  let wechatAt = 0;
+
+  const local: LocalSettings = {
+    version: '0.1.209', dataDir: 'C:\\Users\\示例\\AppData\\Roaming\\TougeMom', secretStore: 'keychain',
+    model: { configured: !['first', 'nokey'].includes(scene), keyHint: 'sk-…a1b2', baseUrl: '' },
+    uploadAnswers: true, firstRunAcknowledged: !first, rememberLogin: true,
+    cloud: { enabled: true, reachable: true, tooOld: false, minimumVersion: '', pending: 0, sent: scene === 'run' ? 12 : 0 },
+    spending: { taskLimitFen: 1500, monthLimitFen: 0, monthSpentFen: ['first', 'nokey'].includes(scene) ? 0 : 236 },
+    autoUpdate: true,
+    update: {
+      state: scene === 'run' || scene === 'update' ? 'ready' : 'idle', current: '0.1.209', version: scene === 'run' || scene === 'update' ? '0.1.210' : '',
+      notes: '头歌评测排队很久的时候，不再卡在同一关。\n\n## 修复\n\n- 评测排队太久时，先做后面的关，过一会儿再回来重试。\n- 关掉窗口再打开，正在做的作业接着做，不会从头再查一遍。\n\n## 改进\n\n- 设置改成窗口，按类别分页，**花费上限**单独一页。',
+      releasePage: 'https://github.com/RoseKhlifa/Touge-Mom/releases/tag/v0.1.210', required: false, written: 0, total: 0, reason: '', result: null,
+    },
+  };
+
+  const homework = (sample: Sample): Homework => ({
+    id: sample.id, name: sample.name, homeworkKind: 'shixun', automaticSupported: true, status: '进行中', deadline: sample.deadline, canEnter: true,
+    challengeCount: sample.levels.length, finishedChallengeCount: sample.levels.filter(mark => mark === 'ok').length,
+    requiredChallengeCount: sample.levels.length, finishedRequiredChallengeCount: sample.levels.filter(mark => mark === 'ok').length, requiredProgressKnown: true,
+  });
+  const common: Record<string, Homework[]> = {
+    ds2026: [{ id: 151, name: '课程设计报告', homeworkKind: 'common', submissionStatus: 'not_submitted', status: '提交中', deadline: '2026-12-28 23:59' }],
+    os2026: [{ id: 251, name: '实验总结', homeworkKind: 'common', submissionStatus: 'submitted', status: '已提交', deadline: '2026-12-12 23:59' }],
+  };
+  const exams: Record<string, Exercise[]> = {
+    db2026: [{ id: 901, name: '期中测验', status: '进行中', submitted: false, scoreKnown: false, totalQuestions: 20, deadline: '2026-12-26 20:00', available: true }],
+    os2026: [{ id: 902, name: '期末模拟', status: '已截止', submitted: true, scoreKnown: true, score: 86, maxScore: 100, totalQuestions: 30, available: false }],
+  };
+
+  // ------------------------------------------------------------ tasks
+  interface Run { job: AnswerJob; ids: number[]; stage: number }
+  const runs: Run[] = [];
+  const nameOf = (course: string): string => courses.find(item => item.identifier === course)?.name ?? '';
+  const ordered = (ids: number[]): number[] => [...ids].sort((a, b) => Date.parse(byId.get(a)!.deadline.replace(' ', 'T')) - Date.parse(byId.get(b)!.deadline.replace(' ', 'T')));
+  const targets = (request: JobRequest): number[] => ordered(samples.filter(sample => request.scope === 'all'
+    || request.course === sample.course && (request.scope === 'course' || request.homework_id === sample.id)).map(sample => sample.id));
+
+  const items = (run: Run, detail: boolean): ProgressItem[] => {
+    const active = ['queued', 'running'].includes(run.job.status);
+    const current = active ? run.ids.find(id => byId.get(id)!.levels.some(mark => mark !== 'ok')) : undefined;
+    return run.ids.map((id, index) => {
+      const sample = byId.get(id)!;
+      const done = sample.levels.filter(mark => mark === 'ok').length;
+      const at = sample.levels.findIndex(mark => mark !== 'ok');
+      const status = done === sample.levels.length ? 'completed' : id === current ? 'processing' : active ? 'waiting' : 'support';
+      const reason = status === 'support' ? (sample.levels.includes('warn') ? 'platform_busy' : run.job.status === 'canceled' ? 'stopped' : 'retry_later') : undefined;
+      return {
+        position: index + 1, title: sample.name, course_name: nameOf(sample.course), course: sample.course, homework_id: id, status, reason,
+        total_levels: sample.levels.length, completed_levels: done, current_position: id === current ? at + 1 : undefined,
+        ...(detail ? {
+          levels: sample.levels.map((mark, level) => ({
+            position: level + 1, title: sample.titles[level],
+            status: mark === 'ok' ? 'completed' : id === current && level === at ? 'processing' : mark === 'warn' ? 'support' : active ? 'waiting' : 'support',
+            reason: mark === 'warn' ? 'platform_busy' : undefined,
+          })),
+        } : {}),
+      };
+    });
+  };
+  const project = (run: Run, detail = false): AnswerJob => {
+    const list = items(run, detail);
+    const active = ['queued', 'running'].includes(run.job.status);
+    const levels = run.ids.reduce((sum, id) => sum + byId.get(id)!.levels.length, 0);
+    const passed = run.ids.reduce((sum, id) => sum + byId.get(id)!.levels.filter(mark => mark === 'ok').length, 0);
+    const current = list.find(item => item.status === 'processing');
+    const summary = {
+      service_status: active ? 'processing' : run.job.status === 'succeeded' ? 'completed' : run.job.status === 'canceled' ? 'stopped' : 'support',
+      total_homeworks: list.length, completed_homeworks: list.filter(item => item.status === 'completed').length,
+      total_levels: levels, completed_levels: passed, homeworks: list,
+    };
+    return {
+      ...run.job,
+      progress: active ? { ...summary, current_title: current?.title, current_position: current?.current_position, current_level: current ? byId.get(current.homework_id!)!.titles[(current.current_position ?? 1) - 1] : undefined, stage: run.stage ? 'evaluating' : 'bank_lookup' } : undefined,
+      result: active ? undefined : { ...summary, reason: run.job.status === 'failed' ? 'platform_busy' : undefined },
+      can_cancel: active, can_retry: !active && run.job.status !== 'succeeded',
+    };
+  };
+  const start = (request: JobRequest, ago = 0): Run => {
+    const job: AnswerJob = {
+      id: `job-${++jobSeq}`, status: 'running', phase: 'running', kind: 'answer', request, created_at: iso(ago), updated_at: iso(0), started_at: iso(ago),
+    };
+    const run = { job, ids: targets(request), stage: 0 };
+    runs.unshift(run);
+    return run;
+  };
+  const settle = (run: Run, status: AnswerJob['status'], ago: number, took: number): void => {
+    run.job = { ...run.job, status, created_at: iso(ago), started_at: iso(ago), updated_at: iso(ago - took) };
+  };
+
+  if (scene === 'run' || scene === 'nokey' || scene === 'done' || scene === 'update') {
+    const db = start({ scope: 'course', course: 'db2026', mode: 'submit' }, 4 * days);
+    settle(db, 'canceled', 4 * days, 65_000);
+    const ds = start({ scope: 'course', course: 'ds2026', mode: 'submit' }, 2 * days);
+    ds.ids = [101];
+    settle(ds, 'succeeded', 2 * days, 3 * minutes + 40_000);
+    if (scene !== 'nokey') {
+      const os = start({ scope: 'course', course: 'os2026', mode: 'submit' }, 2 * hours);
+      settle(os, scene === 'done' ? 'succeeded' : 'failed', 2 * hours, 4 * minutes + 12_000);
+    }
+    if (scene === 'done') {
+      const all = start({ scope: 'all', mode: 'submit' }, 40 * minutes);
+      settle(all, 'succeeded', 40 * minutes, 16 * minutes);
+    }
+    if (scene === 'run' || scene === 'update') start({ scope: 'all', mode: 'submit' }, 4 * minutes + 39_000);
+  }
+
+  // Each tick the task under way looks a level up, then passes it.
+  window.setInterval(() => {
+    for (const run of runs) {
+      if (run.job.status !== 'running') continue;
+      const id = run.ids.find(value => byId.get(value)!.levels.some(mark => mark !== 'ok'));
+      if (id === undefined) { run.job = { ...run.job, status: 'succeeded', updated_at: iso(0) }; continue; }
+      const sample = byId.get(id)!;
+      if (!run.stage) { run.stage = 1; continue; }
+      run.stage = 0;
+      const at = sample.levels.findIndex(mark => mark !== 'ok');
+      sample.levels[at] = local.model.configured || sample.levels[at] === 'warn' || (sample.id + at) % 3 ? 'ok' : 'warn';
+      if (!local.model.configured && sample.levels[at] === 'warn') { run.job = { ...run.job, status: 'failed', updated_at: iso(0) }; }
+      local.spending.monthSpentFen = (local.spending.monthSpentFen ?? 0) + (local.model.configured && (sample.id + at) % 3 === 0 ? 4 : 0);
+      run.job = { ...run.job, updated_at: iso(0) };
+    }
+  }, 2200);
+
+  const needSignIn = (): never => { throw new ApiRequestError('登录已过期，请重新登录', 401, 'UNAUTHENTICATED'); };
+  const find = (id: string): Run => runs.find(run => run.job.id === id) ?? (() => { throw new ApiRequestError('没有这个任务', 404, 'NOT_FOUND'); })();
+  const unsupported = async (): Promise<never> => { throw new ApiRequestError('样例数据里没有这一项', 501, 'NOT_IMPLEMENTED'); };
+  const copy = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+
+  const api: EducoderApi = {
+    async login(login, password) {
+      await sleep(700);
+      if (password === 'wrong') throw new ApiRequestError('账号或密码错误', 401, 'AUTH_FAILED');
+      signed = true;
+      return { ...user, login: login || user.login };
+    },
+    async sendPhoneCode() { await sleep(600); },
+    async loginWithPhone(_phone, code) {
+      await sleep(700);
+      if (code === '000000') throw new ApiRequestError('验证码错误', 401, 'AUTH_FAILED');
+      signed = true;
+      return user;
+    },
+    async startWechatLogin(): Promise<WechatLoginStart> { await sleep(500); wechatAt = Date.now(); return { status: 'waiting', expiresInSeconds: 120 }; },
+    async pollWechatLogin(): Promise<WechatLoginResult> {
+      await sleep(1500);
+      const waited = Date.now() - wechatAt;
+      if (waited > 12_000) { signed = true; return { status: 'succeeded', user }; }
+      return { status: waited > 7000 ? 'scanned' : 'waiting' };
+    },
+    async cancelWechatLogin() { await sleep(200); },
+    async me() { await sleep(150); return signed ? user : needSignIn(); },
+    async logout() { signed = false; },
+    async courses() { await sleep(400); return scene === 'empty' ? [] : copy(courses); },
+    questionBankSummary: unsupported,
+    todayServiceSummary: unsupported,
+    async localSettings() { await sleep(80); return copy(local); },
+    async updateLocalSettings(update: LocalSettingsUpdate) {
+      await sleep(300);
+      if (update.api_key) local.model = { ...local.model, configured: true, keyHint: `sk-…${update.api_key.slice(-4)}` };
+      if (update.clear_api_key) local.model = { ...local.model, configured: false, keyHint: '' };
+      if (update.model_base_url !== undefined) local.model = { ...local.model, baseUrl: update.model_base_url };
+      if (update.upload_answers !== undefined) local.uploadAnswers = update.upload_answers;
+      if (update.first_run_acknowledged !== undefined) local.firstRunAcknowledged = update.first_run_acknowledged;
+      if (update.remember_login !== undefined) local.rememberLogin = update.remember_login;
+      if (update.auto_update !== undefined) local.autoUpdate = update.auto_update;
+      if (update.task_spend_limit_fen !== undefined) local.spending.taskLimitFen = update.task_spend_limit_fen;
+      if (update.month_spend_limit_fen !== undefined) local.spending.monthLimitFen = update.month_spend_limit_fen;
+      return copy(local);
+    },
+    async testLocalModel(): Promise<ModelTestResult> {
+      await sleep(900);
+      return local.model.configured ? { ok: true, error: '', balances: [{ currency: 'CNY', total: '18.40' }] } : { ok: false, error: 'not_configured', balances: [] };
+    },
+    async openExternal(url) { console.info('open', url); },
+    async resumeLogin(): Promise<ResumeStatus> { await sleep(300); return signed ? 'resumed' : 'none'; },
+    async localUpdate(): Promise<LocalUpdate> { return copy(local.update!); },
+    async checkUpdate(): Promise<LocalUpdate> {
+      await sleep(900);
+      if (local.update!.state !== 'ready') local.update = { ...local.update!, state: 'up_to_date' };
+      return copy(local.update!);
+    },
+    async applyUpdate() { await sleep(1500); location.reload(); },
+    async homeworks(course) {
+      await sleep(300 + Math.random() * 500);
+      if (!signed) needSignIn();
+      return [...samples.filter(sample => sample.course === course).map(homework), ...(common[course] ?? [])];
+    },
+    async exercises(course) { await sleep(400); return { items: copy(exams[course] ?? []), courseIdentifier: course }; },
+    enter: unsupported,
+    async jobs(): Promise<JobList> {
+      await sleep(120);
+      if (!signed) needSignIn();
+      return { jobs: runs.map(run => project(run)), capacity: { workers: 2, queue_size: 100, queued: 0, running: 0, per_owner_pending: 4, per_owner_running: 1, model_concurrency: 2, model_configured: local.model.configured } };
+    },
+    async job(id) { await sleep(150); return project(find(id), true); },
+    async createJob(request) {
+      await sleep(500);
+      if (runs.some(run => run.job.status === 'running' && request.scope !== 'exercise')) throw new ApiRequestError('已经有任务在做了', 409, 'JOB_CONFLICT');
+      return project(start(request));
+    },
+    async cancelJob(id) {
+      await sleep(600);
+      const run = find(id);
+      run.job = { ...run.job, status: 'canceled', updated_at: iso(0) };
+      return project(run);
+    },
+    async retryJob(id) {
+      await sleep(500);
+      const run = start(find(id).job.request as JobRequest);
+      return project(run);
+    },
+    adminOverview: unsupported, adminUsers: unsupported, adminJobs: unsupported, adminJob: unsupported, adminAudit: unsupported,
+    adminUserStatus: unsupported, adminCancelJob: unsupported, adminRetryJob: unsupported,
+    tickets: unsupported, ticket: unsupported, createTicket: unsupported, replyTicket: unsupported, setTicketStatus: unsupported,
+    adminTickets: unsupported, adminTicket: unsupported, adminReplyTicket: unsupported, adminSetTicketStatus: unsupported,
+  };
+  return api;
+}

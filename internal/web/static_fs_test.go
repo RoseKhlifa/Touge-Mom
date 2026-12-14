@@ -9,6 +9,69 @@ import (
 	"testing/fstest"
 )
 
+// A Vite build (the interface in ui/) is served as built: index.html with the
+// version stamps, and the content-hashed files in assets/, which clients may
+// keep. The manifest that marks the build, and anything else, stays private.
+func TestStaticServesAViteBuild(t *testing.T) {
+	files := fstest.MapFS{
+		".vite/manifest.json":                 {Data: []byte(`{"index.html":{"file":"assets/index-AbC123de.js"}}`)},
+		"index.html":                          {Data: []byte(`<!doctype html><html><head><script type="module" crossorigin src="/assets/index-AbC123de.js"></script><link rel="stylesheet" crossorigin href="/assets/index-Xy9_8765.css"></head><body><div id="root"></div></body></html>`)},
+		"assets/index-AbC123de.js":            {Data: []byte(`console.log("app")`)},
+		"assets/index-Xy9_8765.css":           {Data: []byte(`body{}`)},
+		"assets/brand-logo-Q1w2E3r4.png":      {Data: []byte("\x89PNG\r\n\x1a\nlogo")},
+		"assets/lxgwwenkai-subset-1-a1.woff2": {Data: []byte("wOF2")},
+		"assets/icon-Zz.svg":                  {Data: []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`)},
+		"assets/index-AbC123de.js.map":        {Data: []byte("source maps must not leak")},
+		"assets/.hidden.js":                   {Data: []byte("hidden must not leak")},
+		"assets/link-Aa.js":                   {Data: []byte("symlink must not be served"), Mode: fs.ModeSymlink | 0o777},
+		"recording.har":                       {Data: []byte("recording must not leak")},
+		"styles.css":                          {Data: []byte("a stray file of the old layout is not served")},
+		"dist/app.js":                         {Data: []byte("a stray file of the old layout is not served")},
+	}
+	handler := newStaticHandlerFS(files)
+	get := func(path string, header ...string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		for i := 0; i+1 < len(header); i += 2 {
+			req.Header.Set(header[i], header[i+1])
+		}
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	page := get("/")
+	body := page.Body.String()
+	if page.Code != http.StatusOK || page.Header().Get("Cache-Control") != "no-cache" || !strings.Contains(body, `name="app-version"`) || !strings.Contains(body, `src="/assets/index-AbC123de.js"`) {
+		t.Fatalf("index: %d %q %s", page.Code, page.Header().Get("Cache-Control"), body)
+	}
+	revision, ok := handler.(interface{ assetRevision() string })
+	if !ok || len(revision.assetRevision()) != 16 || !strings.Contains(body, revision.assetRevision()) {
+		t.Fatalf("revision not stamped into index.html: %s", body)
+	}
+	for path, kind := range map[string]string{
+		"/assets/index-AbC123de.js":            "text/javascript; charset=utf-8",
+		"/assets/index-Xy9_8765.css":           "text/css; charset=utf-8",
+		"/assets/brand-logo-Q1w2E3r4.png":      "image/png",
+		"/assets/lxgwwenkai-subset-1-a1.woff2": "font/woff2",
+		"/assets/icon-Zz.svg":                  "image/svg+xml",
+	} {
+		rec := get(path)
+		if rec.Code != http.StatusOK || rec.Body.Len() == 0 || rec.Header().Get("Content-Type") != kind || rec.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" {
+			t.Errorf("%s: status=%d type=%q cache=%q", path, rec.Code, rec.Header().Get("Content-Type"), rec.Header().Get("Cache-Control"))
+		}
+	}
+	if rec := get("/assets/index-AbC123de.js", "Accept-Encoding", "gzip"); rec.Header().Get("Content-Encoding") != "gzip" {
+		t.Errorf("scripts should be sent compressed: %q", rec.Header().Get("Content-Encoding"))
+	}
+	if rec := get("/assets/lxgwwenkai-subset-1-a1.woff2", "Accept-Encoding", "gzip"); rec.Header().Get("Content-Encoding") != "" {
+		t.Errorf("woff2 is compressed already: %q", rec.Header().Get("Content-Encoding"))
+	}
+	for _, path := range []string{"/.vite/manifest.json", "/assets/index-AbC123de.js.map", "/assets/.hidden.js", "/assets/link-Aa.js", "/recording.har", "/styles.css", "/dist/app.js", "/assets/"} {
+		if rec := get(path); rec.Code != http.StatusNotFound {
+			t.Errorf("%s must stay private: status=%d", path, rec.Code)
+		}
+	}
+}
+
 // The packaged desktop client serves the interface embedded in its
 // executable with the same public-file rules as the web directory on disk.
 func TestStaticServesAnEmbeddedInterface(t *testing.T) {

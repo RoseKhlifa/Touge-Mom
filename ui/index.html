@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>头歌妈妈</title>
+    <!-- The window shows the program's own icon; this only stops a request for /favicon.ico. -->
+    <link rel="icon" href="data:," />
+    <script>
+      // The skin the student picked, before the first paint.
+      try {
+        var mode = localStorage.getItem('tm-skin');
+        var dark = mode === 'dark' || (mode === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.dataset.skin = dark ? 'dark' : 'light';
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

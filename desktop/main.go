@@ -104,8 +104,10 @@ func run(webDir, dataDir string) error {
 	opts := localapp.Options{DataDir: dataDir, CloudBankURL: os.Getenv("TOUGEMOM_CLOUDBANK_URL"), Logf: log.Printf}
 	opts.StaticFS, opts.StaticDir, err = interfaceFiles(webDir)
 	var icon []byte
+	ownBar := false
 	if err == nil {
 		icon, _ = readIcon(opts.StaticFS, opts.StaticDir)
+		ownBar = drawsTitleBar(opts.StaticFS, opts.StaticDir)
 	}
 	startErr := err
 
@@ -286,7 +288,7 @@ func run(webDir, dataDir string) error {
 			go askForWebView()
 			return
 		}
-		w := app.Window.NewWithOptions(application.WebviewWindowOptions{
+		options := application.WebviewWindowOptions{
 			Name:             "main",
 			Title:            appName,
 			Width:            windowWidth,
@@ -296,7 +298,15 @@ func run(webDir, dataDir string) error {
 			Hidden:           true,
 			BackgroundColour: application.NewRGB(paperR, paperG, paperB),
 			URL:              "/",
-		})
+		}
+		if ownBar {
+			// The client interface (ui/) draws the title bar itself: the window
+			// has no frame on Windows, and on macOS the traffic lights sit over
+			// the page's bar.
+			options.Frameless = runtime.GOOS == "windows"
+			options.Mac.TitleBar = application.MacTitleBarHiddenInset
+		}
+		w := app.Window.NewWithOptions(options)
 		// Closing the window quits, so it asks first while jobs run.
 		w.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
 			if quitting.Load() || !busy() {
@@ -391,7 +401,7 @@ func addRole(menu *application.Menu, role application.Role, label string) {
 
 // interfaceFiles selects the web interface: the -web directory, the copy
 // built into this program, the web folder next to the program, or ../web in
-// the source tree.
+// the source tree. -web also takes the client interface's build, ui/dist.
 func interfaceFiles(flagValue string) (fs.FS, string, error) {
 	if flagValue == "" {
 		if bundled := buildinfo.WebAssets(); bundled != nil {
@@ -408,19 +418,52 @@ func interfaceFiles(flagValue string) (fs.FS, string, error) {
 		candidates = append(candidates, filepath.Join("..", "web"), "web")
 	}
 	for _, dir := range candidates {
-		if _, err := os.Stat(filepath.Join(dir, "dist", "app.js")); err == nil {
+		if builtInterface(os.DirFS(dir)) {
 			return nil, dir, nil
 		}
 	}
 	return nil, "", errors.New("找不到界面文件：请先在仓库根目录运行 npm run build，或用 -web 指定 web 目录")
 }
 
-// readIcon reads the brand logo, which the About panel shows.
-func readIcon(files fs.FS, dir string) ([]byte, error) {
-	if files != nil {
-		return fs.ReadFile(files, "assets/brand-logo.png")
+// viteManifest marks the client interface's build (ui/dist), which the
+// service serves as such (internal/web/static.go).
+const viteManifest = ".vite/manifest.json"
+
+// builtInterface reports whether files hold a built interface: the workbench
+// (web/, compiled to dist/app.js) or the client interface's Vite build.
+func builtInterface(files fs.FS) bool {
+	for _, name := range []string{"dist/app.js", viteManifest} {
+		if _, err := fs.Stat(files, name); err == nil {
+			return true
+		}
 	}
-	return os.ReadFile(filepath.Join(dir, "assets", "brand-logo.png"))
+	return false
+}
+
+// drawsTitleBar reports whether the interface is the client's own (ui/),
+// which draws the window's title bar.
+func drawsTitleBar(files fs.FS, dir string) bool {
+	if files == nil {
+		files = os.DirFS(dir)
+	}
+	_, err := fs.Stat(files, viteManifest)
+	return err == nil
+}
+
+// readIcon reads the brand logo, which the About panel shows. The Vite build
+// names it after its content (assets/brand-logo-<hash>.png).
+func readIcon(files fs.FS, dir string) ([]byte, error) {
+	if files == nil {
+		files = os.DirFS(dir)
+	}
+	if logo, err := fs.ReadFile(files, "assets/brand-logo.png"); err == nil {
+		return logo, nil
+	}
+	hashed, err := fs.Glob(files, "assets/brand-logo-*.png")
+	if err != nil || len(hashed) == 0 {
+		return nil, fs.ErrNotExist
+	}
+	return fs.ReadFile(files, hashed[0])
 }
 
 // webViewDataPath is TougeMom\WebView2 in the local (not roaming) application

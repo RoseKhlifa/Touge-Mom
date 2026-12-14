@@ -1,0 +1,540 @@
+import { ApiRequestError } from '../../web/src/api';
+import { CourseDetailsCache } from '../../web/src/course-cache';
+import { canCancelJob, canRetryJob, jobTitle, pendingJob, serviceJob, serviceStatus } from '../../web/src/jobs';
+import { modelTestText, yuan } from '../../web/src/local';
+import type { AnswerJob, Course, Exercise, JobRequest, LocalSettingsUpdate, LocalUpdate, ModelTestResult, User } from '../../web/src/types';
+import { api, links } from './api';
+import { useApp, type Confirm, type CourseTab, type Layer, type SettingsPage, type SkinMode, type Tab, type Toast } from './store';
+import { courseWork, homeworkPickable } from './work';
+
+const set = useApp.setState;
+const get = useApp.getState;
+
+/** Bumps on every sign-in and sign-out; replies to an older session are dropped. */
+let session = 0;
+
+export const resumeUnreachable = '暂时连不上头歌，没能恢复上次的登录。';
+
+/** The homework and exam lists of each course, read in the background. */
+export const courseCache = new CourseDetailsCache({
+  homeworks: identifier => api.homeworks(identifier),
+  exercises: async identifier => (await api.exercises(identifier)).items,
+}, {
+  onChange: event => set(state => {
+    const key = `${event.kind}:${event.identifier}`;
+    let failed = state.failed;
+    if (event.state === 'error' && !failed[key]) failed = { ...failed, [key]: true };
+    if (event.state === 'success' && failed[key]) { failed = { ...failed }; delete failed[key]; }
+    return { details: state.details + 1, failed };
+  }),
+});
+
+// ------------------------------------------------------------------ toasts
+
+let toastSeq = 0;
+export function toast(text: string, kind: Toast['kind'] = 'ok', ms = 3600, action?: Toast['action']): void {
+  const id = ++toastSeq;
+  set(state => ({ toasts: [...state.toasts, { id, text, kind, action }].slice(-3) }));
+  window.setTimeout(() => dismissToast(id), ms);
+}
+export function dismissToast(id: number): void {
+  set(state => ({ toasts: state.toasts.filter(item => item.id !== id) }));
+}
+
+// ------------------------------------------------------------------ layers
+
+export function openLayer(layer: Layer): void {
+  set(state => ({ fly: null, layers: [...state.layers.filter(item => item.kind === 'confirm' || item.kind !== layer.kind), layer] }));
+}
+export function closeLayer(): void {
+  const { layers, restarting } = get();
+  const top = layers[layers.length - 1];
+  if (!top || (top.kind === 'update' && restarting)) return;
+  set({ layers: layers.slice(0, -1) });
+}
+export function confirm(question: Omit<Confirm, 'kind'>): void {
+  openLayer({ kind: 'confirm', ...question });
+}
+/** Settings open at a page; anything above them closes. */
+export function openSettings(page?: SettingsPage): void {
+  set(state => {
+    const open = state.layers.some(layer => layer.kind === 'settings');
+    return {
+      fly: null,
+      settingsPage: page ?? (open ? state.settingsPage : 'model'),
+      layers: open ? state.layers.filter(layer => layer.kind === 'settings') : [...state.layers, { kind: 'settings' }],
+    };
+  });
+}
+export function openHelp(topic = 0): void {
+  set({ helpTopic: topic });
+  openLayer({ kind: 'help' });
+}
+export function toggleFly(fly: 'model' | 'acct'): void {
+  set(state => ({ fly: state.fly === fly ? null : fly }));
+}
+
+export function setSkin(mode: SkinMode): void {
+  try { localStorage.setItem('tm-skin', mode); } catch { /* The choice lasts this run only. */ }
+  set({ skinMode: mode });
+}
+
+/** Outside pages open in the system browser; the window shows only the client. */
+export function openExternal(url: string): void {
+  void api.openExternal(url).catch(() => { window.open(url, '_blank', 'noopener,noreferrer'); });
+}
+
+// ------------------------------------------------------------------ session
+
+/** boot asks the service who is signed in, reopening the remembered sign-in first. */
+export async function boot(): Promise<void> {
+  const mine = ++session;
+  let local = null;
+  try { local = await api.localSettings(); } catch { /* A plain browser has no client settings. */ }
+  if (mine !== session) return;
+  set({ local, firstRun: local && !local.firstRunAcknowledged ? 1 : 0 });
+  if (local) {
+    announceUpdateResult(local.update);
+    lastUpdateState = local.update?.state ?? '';
+    scheduleUpdate();
+    if (local.model.configured) void testModel(true);
+  }
+  let note = '';
+  if (local) {
+    let status = 'none';
+    try { status = await api.resumeLogin(); } catch { /* Nothing to reopen. */ }
+    if (mine !== session) return;
+    if (status === 'expired') note = '上次的登录已失效，请重新登录。';
+    else if (status === 'unreachable') note = resumeUnreachable;
+  }
+  try {
+    const user = await api.me();
+    if (mine !== session) return;
+    signedIn(user);
+  } catch {
+    if (mine !== session) return;
+    set({ phase: 'signedOut', signInNote: note });
+  }
+}
+
+/** retryResume tries the remembered sign-in again after Educoder could not be reached. */
+export async function retryResume(): Promise<void> {
+  set({ phase: 'starting', signInNote: '' });
+  await boot();
+}
+
+export function signedIn(user: User): void {
+  session++;
+  const { firstRun, local } = get();
+  set({
+    phase: 'signedIn', user, signInNote: '', tab: 'courses', selected: 'all', ctab: 'lab', picked: [], search: '', taskSel: '', jobDetail: null,
+    // The first run asks for a model key next, unless one is set already.
+    firstRun: firstRun === 1 ? (local?.model.configured ? 0 : 2) : firstRun,
+  });
+  if (firstRun === 1 && local?.model.configured) void saveLocal({ first_run_acknowledged: true });
+  void loadCourses();
+  void loadJobs();
+  void refreshLocal();
+}
+
+/** finishFirstRun leaves the first run's model step, with or without a key. */
+export function finishFirstRun(): void {
+  set({ firstRun: 0, coach: true });
+  void saveLocal({ first_run_acknowledged: true });
+}
+
+function resetSession(note = ''): void {
+  session++;
+  courseCache.clear();
+  window.clearTimeout(jobsTimer);
+  window.clearTimeout(detailTimer);
+  set({
+    phase: 'signedOut', user: null, signInNote: note, courses: [], coursesState: 'idle', failed: {}, jobs: [], jobDetail: null, taskSel: '',
+    layers: [], fly: null, selected: 'all', ctab: 'lab', picked: [], tab: 'courses', search: '', creating: false, jobActions: {}, coach: false,
+  });
+}
+
+export function logout(): void {
+  resetSession();
+  void api.logout().catch(() => { /* The window has dropped the account already. */ }).then(() => refreshLocal());
+}
+
+export function askLogout(): void {
+  const running = get().jobs.some(job => serviceJob(job) && pendingJob(job));
+  confirm({
+    icon: 'out', title: '退出登录？', warn: true, confirm: '退出登录',
+    lead: get().local?.rememberLogin
+      ? `会删掉这台电脑上保存的登录状态。${running ? '正在做的作业会停下，做完的关都保留。' : ''}`
+      : running ? '正在做的作业会停下，做完的关都保留。' : '退出以后要重新登录才能接着用。',
+    run: logout,
+  });
+}
+
+/** expired signs the student out when Educoder ended the session; it reports whether it did. */
+function expired(error: unknown): boolean {
+  if (!(error instanceof ApiRequestError) || !error.isSessionExpired) return false;
+  resetSession('登录已过期，请重新登录。');
+  return true;
+}
+
+const message = (error: unknown, fallback: string): string => error instanceof ApiRequestError ? error.message : fallback;
+
+// ------------------------------------------------------------------ pages
+
+export function setTab(tab: Tab): void {
+  set({ tab, fly: null });
+}
+export function selectCourse(identifier: string): void {
+  set({ selected: identifier, ctab: 'lab', picked: [] });
+  if (identifier === 'all') return;
+  void courseCache.getHomeworks(identifier).catch(() => {});
+  void courseCache.getExercises(identifier).catch(() => {});
+}
+export function setCourseTab(ctab: CourseTab): void {
+  set({ ctab });
+}
+export function selectTask(id: string): void {
+  if (get().taskSel === id) return;
+  set({ taskSel: id, jobDetail: null });
+}
+export function togglePick(homeworkId: number): void {
+  set(state => ({ picked: state.picked.includes(homeworkId) ? state.picked.filter(id => id !== homeworkId) : [...state.picked, homeworkId] }));
+}
+export function clearPicks(): void {
+  set({ picked: [] });
+}
+
+// ------------------------------------------------------------------ courses and jobs
+
+export async function loadCourses(force = false): Promise<void> {
+  const mine = session;
+  set({ coursesState: 'loading' });
+  try {
+    const courses = await api.courses();
+    if (mine !== session) return;
+    set({ courses, coursesState: 'ready', coursesAt: Date.now() });
+    const identifiers = courses.map(course => course.identifier);
+    if (!force) courseCache.prefetch(identifiers);
+    else {
+      for (const identifier of identifiers) {
+        void courseCache.getHomeworks(identifier, true).catch(() => {});
+        void courseCache.getExercises(identifier, true).catch(() => {});
+      }
+      toast(`课程已经同步：${courses.length} 门课。`);
+    }
+  } catch (error) {
+    if (mine !== session || expired(error)) return;
+    set({ coursesState: 'error' });
+    toast(`课程没同步上：${message(error, '请稍后再试')}`, 'warn', 5000);
+  }
+}
+
+let jobsTimer = 0;
+/** The tasks are read every 3 s while one is under way, else every 30 s. */
+export async function loadJobs(): Promise<void> {
+  const mine = session;
+  window.clearTimeout(jobsTimer);
+  try {
+    const list = await api.jobs();
+    if (mine !== session) return;
+    const before = get().jobs;
+    const jobs = (list.jobs ?? []).map(job => {
+      // The list leaves out each level; keep the shown task's detail while it is as new.
+      const detail = get().jobDetail;
+      return detail && detail.id === job.id && Date.parse(detail.updated_at) >= Date.parse(job.updated_at) ? detail : job;
+    });
+    set(state => {
+      const jobActions = { ...state.jobActions };
+      for (const job of jobs) if (jobActions[job.id] === 'stopping' && !pendingJob(job)) delete jobActions[job.id];
+      return { jobs, jobActions, perOwnerPending: list.capacity?.per_owner_pending || state.perOwnerPending };
+    });
+    settled(before, jobs);
+  } catch (error) {
+    if (mine !== session || expired(error)) return;
+  }
+  if (mine !== session) return;
+  jobsTimer = window.setTimeout(() => void loadJobs(), get().jobs.some(pendingJob) ? 3000 : 30_000);
+}
+
+/** settled tells about the tasks that ended since the last read and re-reads their courses. */
+function settled(before: AnswerJob[], after: AnswerJob[]): void {
+  const courses = get().courses;
+  for (const job of after) {
+    const previous = before.find(item => item.id === job.id);
+    if (!previous || !pendingJob(previous) || pendingJob(job) || !serviceJob(job)) continue;
+    const targets = job.request.scope === 'all' ? courses.map(course => course.identifier) : [job.request.course ?? ''];
+    for (const identifier of targets.filter(Boolean)) {
+      void courseCache.refreshHomeworksAfterPending(identifier).catch(() => {});
+      if (job.request.scope === 'exercise') void courseCache.getExercises(identifier, true).catch(() => {});
+    }
+    const title = jobTitle(job, courses);
+    const status = serviceStatus(job);
+    if (status === 'completed') toast(`做完了：${title}。`, 'ok', 6000);
+    else if (status === 'stopped') toast(`已经停下：${title}。做完的关都保留着。`, 'info', 5000);
+    else if (status === 'support') toast(`${title}：有的作业需要注意，打开进度看原因。`, 'warn', 7000, { label: '看进度', run: () => { selectTask(job.id); setTab('progress'); } });
+  }
+}
+
+let detailTimer = 0;
+let watched = '';
+/** watchJob reads the shown task with every level, every 3 s while it is under way. */
+export function watchJob(id: string): () => void {
+  watched = id;
+  void loadJobDetail(id);
+  return () => { if (watched === id) { watched = ''; window.clearTimeout(detailTimer); } };
+}
+async function loadJobDetail(id: string): Promise<void> {
+  window.clearTimeout(detailTimer);
+  const mine = session;
+  try {
+    const job = await api.job(id);
+    if (mine !== session || watched !== id) return;
+    set(state => ({ jobDetail: job, jobs: state.jobs.map(item => item.id === job.id ? job : item) }));
+    if (!pendingJob(job)) return;
+  } catch (error) {
+    if (mine !== session || expired(error)) return;
+  }
+  if (mine === session && watched === id) detailTimer = window.setTimeout(() => void loadJobDetail(id), 3000);
+}
+
+/** Keys of requests whose answer did not arrive; trying again reuses them, so nothing is made twice. */
+const pendingKeys = new Map<string, string>();
+
+async function createJobs(requests: JobRequest[], started: string): Promise<void> {
+  if (get().creating || !requests.length) return;
+  const mine = session;
+  set({ creating: true, coach: false });
+  const results = await Promise.allSettled(requests.map(request => {
+    const target = JSON.stringify(request);
+    const key = pendingKeys.get(target) ?? crypto.randomUUID();
+    pendingKeys.set(target, key);
+    return api.createJob({ ...request, idempotency_key: key }).then(job => { pendingKeys.delete(target); return job; });
+  }));
+  if (mine !== session) return;
+  const made = results.flatMap(result => result.status === 'fulfilled' && result.value?.id ? [result.value] : []);
+  const refused = results.flatMap(result => result.status === 'rejected' ? [result.reason as unknown] : []);
+  if (refused.some(expired)) return;
+  set(state => ({
+    creating: false, picked: [],
+    jobs: [...made, ...state.jobs.filter(job => !made.some(item => item.id === job.id))],
+    ...(made.length ? { tab: 'progress' as const, taskSel: made[0].id, jobDetail: null } : {}),
+  }));
+  if (!refused.length) toast(started);
+  else if (made.length) toast(`开始了 ${made.length} 份，另外 ${refused.length} 份没开始：${message(refused[0], '请稍后再试')}`, 'warn', 7000);
+  else toast(`没能开始：${message(refused[0], '请稍后再试')}`, 'warn', 7000);
+  void loadJobs();
+}
+
+function startFacts(): string[] {
+  const local = get().local;
+  const limit = local?.spending.taskLimitFen ?? 0;
+  const model = !local || local.model.configured
+    ? `没有答案的用模型来做，${limit > 0 ? `这次最多花 ${yuan(limit)} 元` : '这次不设花费上限'}。`
+    : '还没设置模型：题库里没有答案的关会先等着。';
+  return ['云端题库里有答案的关直接用，不花钱。', model, '已经满分的关会跳过，选做的关不做。', '程序开着就会一直做；关掉窗口，下次打开接着做。'];
+}
+const startLabel = (): string => get().local && !get().local?.model.configured ? '先做题库里有的' : '开始做';
+const busy = (text: string): boolean => {
+  if (get().creating) return true;
+  if (get().jobs.some(job => serviceJob(job) && pendingJob(job) && job.request.scope !== 'exercise')) {
+    toast(text, 'warn');
+    return true;
+  }
+  return false;
+};
+
+export function askStartAll(): void {
+  if (busy('已经有一个任务在做，做完再开始新的。')) return;
+  const { courses } = get();
+  const work = courses.map(course => courseWork(course, courseCache.peekHomeworks(course.identifier)?.data));
+  const known = work.every(item => item.ready);
+  const left = work.reduce((sum, item) => sum + item.todo.length, 0);
+  const many = work.filter(item => item.todo.length).length;
+  confirm({
+    icon: 'play', title: known && left ? `开始做${many > 1 ? ` ${many} 门课的` : ''} ${left} 份作业？` : '完成全部作业？',
+    lead: '全部课程里没做完的必做作业。', facts: startFacts(), confirm: startLabel(),
+    run: () => void createJobs([{ scope: 'all', mode: 'submit' }], '开始做了。可以去做别的事，进度在这里看。'),
+  });
+}
+
+export function askStartCourse(course: Course): void {
+  if (busy('已经有一个任务在做，做完再开始新的。')) return;
+  const work = courseWork(course, courseCache.peekHomeworks(course.identifier)?.data);
+  confirm({
+    icon: 'play', title: work.ready && work.todo.length ? `开始做 ${work.todo.length} 份作业？` : '完成这门课的作业？',
+    lead: course.name, facts: startFacts(), confirm: startLabel(),
+    run: () => void createJobs([{ scope: 'course', course: course.identifier, mode: 'submit' }], '开始做了。可以去做别的事，进度在这里看。'),
+  });
+}
+
+export function askStartPicked(course: Course): void {
+  if (busy('已经有一个任务在做，做完再开始新的。')) return;
+  const list = courseCache.peekHomeworks(course.identifier)?.data ?? [];
+  const picked = list.filter(homework => get().picked.includes(homework.id) && homeworkPickable(course, homework));
+  if (!picked.length) { clearPicks(); return; }
+  const room = Math.max(0, get().perOwnerPending - get().jobs.filter(pendingJob).length);
+  if (picked.length > room) {
+    toast(`一次最多开始 ${room || get().perOwnerPending} 份，先少选几份。`, 'warn', 5000);
+    return;
+  }
+  confirm({
+    icon: 'play', title: `开始做选中的 ${picked.length} 份作业？`,
+    lead: `${course.name}：${picked.map(homework => homework.name).join('、')}`, facts: startFacts(), confirm: startLabel(),
+    run: () => void createJobs(picked.map(homework => ({ scope: 'homework', course: course.identifier, homework_id: homework.id, mode: 'submit' })),
+      picked.length > 1 ? `开始做了，${picked.length} 份作业各是一个任务。` : '开始做了。可以去做别的事，进度在这里看。'),
+  });
+}
+
+export function askStartExam(course: Course, exercise: Exercise): void {
+  if (get().creating) return;
+  confirm({
+    icon: 'play', title: '开始这场考试？', lead: `${course.name} · ${exercise.name}`,
+    facts: ['整场考试做完后交卷，成绩以头歌公布为准。', '考试要单独开始，不包含在“完成全部作业”里。'], confirm: '开始',
+    run: () => void createJobs([{ scope: 'exercise', course: course.identifier, exercise_id: exercise.id, mode: 'submit' }], '开始做这场考试了。'),
+  });
+}
+
+export function askStop(job: AnswerJob): void {
+  if (!canCancelJob(job) || get().jobActions[job.id]) return;
+  confirm({
+    icon: 'stop', title: '停下这次任务？', warn: true, confirm: '停下', cancel: '继续做',
+    lead: '已经做完的关会保留。停下以后可以重新开始，做过的会跳过。',
+    run: () => void jobAction(job, 'cancel'),
+  });
+}
+
+export function retry(job: AnswerJob): void {
+  if (!canRetryJob(job) || get().jobActions[job.id]) return;
+  void jobAction(job, 'retry');
+}
+
+async function jobAction(job: AnswerJob, action: 'retry' | 'cancel'): Promise<void> {
+  const mine = session;
+  set(state => ({ jobActions: { ...state.jobActions, [job.id]: action } }));
+  try {
+    const next = action === 'retry' ? await api.retryJob(job.id) : await api.cancelJob(job.id);
+    if (mine !== session) return;
+    set(state => {
+      const jobActions = { ...state.jobActions };
+      delete jobActions[job.id];
+      if (action === 'cancel' && pendingJob(next)) jobActions[next.id] = 'stopping';
+      return { jobActions, jobs: [next, ...state.jobs.filter(item => item.id !== next.id)], taskSel: next.id, jobDetail: null };
+    });
+    if (action === 'retry') toast('接着做没做完的关，做好的会跳过。');
+    else if (!pendingJob(next)) toast('已经停下。做完的关都保留着。');
+  } catch (error) {
+    if (mine !== session || expired(error)) return;
+    set(state => { const jobActions = { ...state.jobActions }; delete jobActions[job.id]; return { jobActions }; });
+    toast(action === 'retry' ? `没能重新开始：${message(error, '请稍后再试')}` : `没能停下：${message(error, '请稍后再试')}`, 'warn', 6000);
+  }
+  void loadJobs();
+}
+
+// ------------------------------------------------------------------ client settings
+
+export async function refreshLocal(): Promise<void> {
+  if (!get().local) return;
+  try { set({ local: await api.localSettings() }); } catch { /* Keep what the page shows. */ }
+}
+
+/** saveLocal saves client settings and says done on success; it reports whether it saved. */
+export async function saveLocal(update: LocalSettingsUpdate, done = ''): Promise<boolean> {
+  if (get().saving) return false;
+  set({ saving: true });
+  if (update.api_key !== undefined || update.clear_api_key || update.model_base_url !== undefined) set({ modelTest: null });
+  try {
+    set({ local: await api.updateLocalSettings(update) });
+    if (done) toast(done);
+    return true;
+  } catch (error) {
+    toast(message(error, '保存失败，请稍后重试'), 'warn', 5000);
+    return false;
+  } finally {
+    set({ saving: false });
+  }
+}
+
+/** testModel asks the model service for the key's balance; quiet tells only the page. */
+export async function testModel(quiet = false): Promise<ModelTestResult | null> {
+  if (get().testing) return null;
+  set({ testing: true });
+  let result: ModelTestResult;
+  try { result = await api.testLocalModel(); } catch { result = { ok: false, error: 'network', balances: [] }; }
+  set({ testing: false, modelTest: result, modelTestAt: Date.now() });
+  if (!quiet) toast(modelTestText(result), result.ok ? 'ok' : 'warn', 5000);
+  return result;
+}
+
+// ------------------------------------------------------------------ updates
+
+let updateTimer = 0;
+let checking = false;
+let lastUpdateState = '';
+/** The updater is asked every minute, and every second while it checks or downloads. */
+function scheduleUpdate(): void {
+  window.clearTimeout(updateTimer);
+  const update = get().local?.update;
+  if (!update || update.state === 'off') return;
+  const working = update.state === 'checking' || update.state === 'downloading';
+  updateTimer = window.setTimeout(() => void loadUpdate(), working ? 1000 : 60_000);
+}
+function showUpdate(update: LocalUpdate): void {
+  const local = get().local;
+  if (!local) return;
+  if (JSON.stringify(update) !== JSON.stringify(local.update)) set({ local: { ...local, update } });
+  const arrived = update.state !== lastUpdateState && (update.state === 'ready' || update.state === 'manual');
+  lastUpdateState = update.state;
+  if (checking && update.state !== 'checking' && update.state !== 'downloading') {
+    checking = false;
+    if (update.state === 'up_to_date') toast(`已经是最新版本 v${update.current || local.version}。`);
+    else if (update.state === 'error') toast(update.reason || '检查更新出了问题，稍后会自动再试。', 'warn', 5000);
+    else if (update.state === 'ready' || update.state === 'manual') openLayer({ kind: 'update' });
+  } else if (arrived) {
+    if (update.required) openLayer({ kind: 'update' });
+    else if (get().skipped !== update.version) {
+      toast(update.state === 'ready' ? `新版本 v${update.version} 已经下载好，重启一下就能用。` : `有新版本 v${update.version}。`, 'info', 7000, { label: '查看', run: openUpdate });
+    }
+  }
+  scheduleUpdate();
+}
+async function loadUpdate(): Promise<void> {
+  try { showUpdate(await api.localUpdate()); } catch { scheduleUpdate(); }
+}
+export function openUpdate(): void {
+  openLayer({ kind: 'update' });
+}
+export async function checkUpdate(): Promise<void> {
+  const update = get().local?.update;
+  if (!update || update.state === 'off') { openExternal(links.releases); return; }
+  if (update.state === 'ready' || update.state === 'manual') { openUpdate(); return; }
+  if (update.state === 'checking' || update.state === 'downloading') { checking = true; return; }
+  checking = true;
+  toast('正在检查更新…', 'info', 1500);
+  try { showUpdate(await api.checkUpdate()); } catch { checking = false; scheduleUpdate(); }
+}
+/** Restarting quits this window a moment later; the new version opens in its place. */
+export async function applyUpdate(): Promise<void> {
+  if (get().restarting) return;
+  set({ restarting: true });
+  try { await api.applyUpdate(); } catch (error) {
+    set({ restarting: false });
+    toast(message(error, '没能重启到新版本，请稍后再试'), 'warn', 5000);
+  }
+}
+export function updateLater(): void {
+  set(state => ({ updateLater: state.local?.update?.version ?? '', layers: state.layers.filter(layer => layer.kind !== 'update') }));
+}
+export function skipVersion(): void {
+  const version = get().local?.update?.version ?? '';
+  if (!version) return;
+  try { localStorage.setItem('tm-skipped-version', version); } catch { /* Skipped for this run only. */ }
+  set(state => ({ skipped: version, layers: state.layers.filter(layer => layer.kind !== 'update') }));
+  toast(`已跳过 v${version}，有更新的版本时再提醒。`);
+}
+/** How the restart into an update went, once, in the first run after it. */
+function announceUpdateResult(update: LocalUpdate | null): void {
+  const result = update?.result;
+  if (!result) return;
+  if (result.ok) toast(`已经更新到 v${result.version}。`, 'ok', 6000);
+  else toast(`更新到 v${result.version} 没有成功，还在用 v${result.from}。`, 'warn', 9000, { label: '去发布页', run: () => openExternal(links.releases) });
+}
