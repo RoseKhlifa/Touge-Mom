@@ -111,6 +111,11 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate collection receipts: %w", err)
 	}
+	if err = migrateCollectionReceipts(tx); err != nil {
+		tx.Rollback()
+		db.Close()
+		return nil, fmt.Errorf("migrate collection receipt skips: %w", err)
+	}
 	if _, err = tx.Exec(contributionSchema); err != nil {
 		tx.Rollback()
 		db.Close()

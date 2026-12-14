@@ -166,6 +166,7 @@ export interface CollectionJobRequest {
 export interface CollectionSummary {
   reused_levels?: number;
   reused_questions?: number;
+  reused_homeworks?: number;
   courses?: number;
   homeworks?: number;
   levels?: number;

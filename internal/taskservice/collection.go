@@ -64,6 +64,12 @@ type CollectionSummary struct {
 	// platform evaluation. They are deliberately not counted as collected or
 	// verified and never affect completion claims.
 	CandidatesStored int `json:"candidates_stored"`
+	// ReusedHomeworks were counted from their checkpoints without reading
+	// their progress: their rows in the homework list had not changed.
+	ReusedHomeworks int `json:"reused_homeworks"`
+
+	// lastSkip is the reason of the latest skip.
+	lastSkip string
 }
 
 func (s *CollectionSummary) skip(reason string, unconfirmed bool) {
@@ -72,6 +78,7 @@ func (s *CollectionSummary) skip(reason string, unconfirmed bool) {
 	if unconfirmed {
 		s.Unconfirmed++
 	}
+	s.lastSkip = reason
 }
 
 type Collector struct {
@@ -220,6 +227,22 @@ func (h *Collector) Scan(ctx context.Context, c CollectionReader, owner string, 
 							summary.skip("unsupported_homework_kind", false)
 							continue
 						}
+						digest := collectionRowDigest(hw)
+						if reuse, levelCount := h.homeworkCheckpoint(ctx, &summary, owner, courseID, hw, digest, now()); reuse != nil {
+							summary.ReusedHomeworks++
+							summary.FullScoreLevels += levelCount
+							if levelCount == 0 {
+								summary.skip("no_confirmed_full_score", false)
+							}
+							for _, receipt := range reuse {
+								if l.Levels > 0 && summary.Levels >= l.Levels {
+									summary.LimitReached = true
+									return summary, nil
+								}
+								reuseCollectionReceipt(&summary, receipt)
+							}
+							continue
+						}
 						progress, e := c.HomeworkProgress(ctx, courseID, hw.ID)
 						if e == nil && progress == nil {
 							e = errors.New("missing homework progress")
@@ -254,8 +277,12 @@ func (h *Collector) Scan(ctx context.Context, c CollectionReader, owner string, 
 								fullCount++
 							}
 						}
+						rosterComplete := hw.ChallengeCount > 0 && len(progress.Challenges) == hw.ChallengeCount
 						if fullCount == 0 {
 							summary.skip("no_confirmed_full_score", false)
+							if homeworkCheckpointable(hw, rosterComplete, 0) {
+								h.saveHomework(ctx, &summary, owner, courseID, hw.ID, questionbank.CollectionHomework{Digest: digest, VerifiedAt: now(), Levels: 0})
+							}
 							continue
 						}
 						summary.FullScoreLevels += fullCount
@@ -266,13 +293,16 @@ func (h *Collector) Scan(ctx context.Context, c CollectionReader, owner string, 
 						fresh := freshCollectionReceipts(hw, progress, receipts, now())
 						// Only a complete current roster can suppress discovery. A
 						// partial progress response is never a success watermark.
-						if hw.ChallengeCount > 0 && len(progress.Challenges) == hw.ChallengeCount && len(fresh) == fullCount {
+						if rosterComplete && len(fresh) == fullCount {
 							for _, receipt := range fresh {
 								if l.Levels > 0 && summary.Levels >= l.Levels {
 									summary.LimitReached = true
 									return summary, nil
 								}
 								reuseCollectionReceipt(&summary, receipt)
+							}
+							if homeworkCheckpointable(hw, rosterComplete, fullCount) {
+								h.saveHomework(ctx, &summary, owner, courseID, hw.ID, homeworkCheckpoint(digest, fresh))
 							}
 							continue
 						}
@@ -381,8 +411,15 @@ func (h *Collector) Scan(ctx context.Context, c CollectionReader, owner string, 
 								receipt := questionbank.CollectionReceipt{Fingerprint: collectionFingerprint(hw, progress, p), VerifiedAt: now()}
 								beforeSkipped, beforeUnconfirmed := summary.Skipped, summary.Unconfirmed
 								e = h.collectLevel(ctx, c, owner, task, p, &summary, &receipt)
-								if e == nil && summary.Skipped == beforeSkipped && summary.Unconfirmed == beforeUnconfirmed && receipt.Questions > 0 {
+								switch {
+								case e != nil:
+								case summary.Skipped == beforeSkipped && receipt.Questions > 0:
 									e = h.Bank.PutCollectionReceipt(ctx, owner, courseID, hw.ID, p.ChallengeID, receipt)
+								case summary.Skipped > beforeSkipped && collectionLastingSkips[summary.lastSkip]:
+									// Reading the level again before its progress changes would
+									// skip it again: remember why, as answers are remembered.
+									e = h.Bank.PutCollectionReceipt(ctx, owner, courseID, hw.ID, p.ChallengeID, questionbank.CollectionReceipt{
+										Fingerprint: receipt.Fingerprint, VerifiedAt: receipt.VerifiedAt, Skip: summary.lastSkip, Unconfirmed: summary.Unconfirmed > beforeUnconfirmed})
 								}
 								if e != nil {
 									if errors.Is(e, educoder.ErrCollectionLimit) {
@@ -403,6 +440,9 @@ func (h *Collector) Scan(ctx context.Context, c CollectionReader, owner string, 
 								game = *task.NextGame
 								seed.ChallengeID = 0
 							}
+						}
+						if homeworkCheckpointable(hw, rosterComplete, fullCount) {
+							h.recordHomework(ctx, &summary, owner, courseID, hw, progress, digest, fullCount, now())
 						}
 					}
 					if emit != nil {
@@ -790,5 +830,5 @@ func collectionObjective(t *educoder.Task) (answer.ObjectiveSnapshot, []string, 
 }
 
 func CollectionMessage(s CollectionSummary) string {
-	return fmt.Sprintf("已采集 %d，重复 %d，候选 %d，跳过 %d，未确认 %d，失败 %d；检查点复用 %d 关 / %d 题", s.Collected, s.Duplicates, s.CandidatesStored, s.Skipped, s.Unconfirmed, s.Failed, s.ReusedLevels, s.ReusedQuestions)
+	return fmt.Sprintf("已采集 %d，重复 %d，候选 %d，跳过 %d，未确认 %d，失败 %d；检查点复用 %d 关 / %d 题，%d 份作业未变免读", s.Collected, s.Duplicates, s.CandidatesStored, s.Skipped, s.Unconfirmed, s.Failed, s.ReusedLevels, s.ReusedQuestions, s.ReusedHomeworks)
 }

@@ -186,13 +186,14 @@ const collectionReasons: Record<string, { label: string; unit: string; note?: st
   readonly_locator_read_failed: { label: '只读任务定位读取失败', unit: '次' },
   task_read_failed: { label: '任务详情读取失败', unit: '次' },
   answer_capture_failed: { label: '答案读取或保存失败', unit: '次' },
+  homework_checkpoint_failed: { label: '作业检查点读取或保存失败', unit: '次', note: '只影响下次能否免读这份作业；本次照常读取，不影响收录的答案。' },
   request_byte_or_time_limit: { label: '本次采集达到读取预算或时间上限', unit: '次终止事件', note: '这是采集终止记录，不计入跳过数量。' },
   homework_page_limit: { label: '本次作业列表达到分页上限', unit: '次', note: '本轮没有继续扫描后续页。' },
   course_page_limit: { label: '本次课堂列表达到分页上限', unit: '次', note: '本轮没有继续扫描后续页。' },
 };
 function renderCollectionSummary(job: AdminJob): string {
   const summary = collectionSummary(job);
-  const counters = [['新增入库答案', count(summary.collected), '条'], ['题库已有答案', count(summary.duplicates), '条'], ['其中免重复读取', count(summary.reused_questions), '题'], ['检查点复用关卡', count(summary.reused_levels), '个'], ['跳过', count(summary.skipped), '项'], ['其中证据未确认', count(summary.unconfirmed), '项'], ['读取或保存失败', count(summary.failed), '次']];
+  const counters = [['新增入库答案', count(summary.collected), '条'], ['题库已有答案', count(summary.duplicates), '条'], ['其中免重复读取', count(summary.reused_questions), '题'], ['检查点复用关卡', count(summary.reused_levels), '个'], ['作业未变、免读进度', count(summary.reused_homeworks), '份'], ['跳过', count(summary.skipped), '项'], ['其中证据未确认', count(summary.unconfirmed), '项'], ['读取或保存失败', count(summary.failed), '次']];
   const reasons = Object.entries(record(summary.reasons)).filter(([, value]) => count(value) > 0);
   return `<section class="sheet-note"><h3 class="sheet-h">本次只读采集结果</h3><dl class="ledger cap">${counters.map(([label, value, unit]) => `<div><dt>${label}</dt><span class="dots"></span><dd>${value} ${unit}</dd></div>`).join('')}</dl><p class="muted small-note">新增和已有答案按答案条目计数；跳过按课堂、作业或关卡计项，不代表跳过的题目总数。证据未确认是跳过的子集，不重复相加。</p>${count(summary.collected) === 0 && count(summary.duplicates) > 0 ? '<p class="muted small-note">本次没有新增答案，是因为已核验的答案在题库中已存在；已有答案仍可复用。</p>' : ''}<h3 class="sheet-h">跳过、失败与终止原因</h3><ul class="reason-list">${reasons.map(([code, value]) => { const reason = collectionReasons[code]; return `<li><div><strong>${e(reason?.label ?? '其他采集记录，请展开技术记录查看原因代码')}</strong><span>${count(value)} ${e(reason?.unit ?? '项')}</span></div>${reason?.note ? `<p>${e(reason.note)}</p>` : ''}</li>`; }).join('') || '<li><p>没有记录跳过、失败或终止原因。</p></li>'}</ul></section>`;
 }

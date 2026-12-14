@@ -31,17 +31,16 @@ func (s *Server) enqueueCollection(ctx context.Context, client EducoderClient, o
 	return map[string]any{"queued": true, "job_id": job.ID, "status": job.Status, "reused": reused}
 }
 
-// A login re-reads every passed level of the account. Measured in production
-// on 2026-11-21: a repeat scan within a day read 237–626 Educoder pages over
-// 5–7 minutes and collected 0–2 new answers, and one account was scanned five
-// times in a day. For a free campus service those repeats would be the largest
-// source of Educoder traffic and fill the two collection workers, so a login
-// skips the scan while the account's last scan is recent. An explicit POST
-// /api/collection still always runs.
-const (
-	loginCollectionCooldown           = 24 * time.Hour
-	loginIncompleteCollectionCooldown = 2 * time.Hour
-)
+// A login scans the account's passed levels for the bank unless its last
+// scan finished less than loginCollectionCooldown ago. A scan that failed or
+// was stopped, usually by a session that ended, is retried at once with the
+// new login's session. A repeat scan is cheap: each level keeps a checkpoint
+// of what reading it found and each homework one of its row in the homework
+// list (taskservice), so an account whose work has not changed costs its
+// course and homework list pages. Measured in production in December 2026, a
+// scan without them read about 240 levels in 10 minutes. An explicit POST
+// /api/collection always runs.
+const loginCollectionCooldown = 10 * time.Minute
 
 var collectionNow = time.Now
 
@@ -53,9 +52,10 @@ func (s *Server) enqueueLoginCollection(ctx context.Context, client EducoderClie
 }
 
 // recentCollection reports whether the owner's newest collection finished
-// successfully inside its cooldown. A queued or running scan, a failed or
-// stopped one, or a read error never suppresses the next scan: the active one
-// is reused by Submit and the others deserve a retry.
+// inside the cooldown, complete or not. A queued or running scan, a failed or
+// stopped one, or a read error never suppresses the next scan: Submit reuses
+// the active one and the others deserve a retry. Only the owner's newest 100
+// jobs are looked at; an owner with more since the last scan is scanned.
 func recentCollection(ctx context.Context, m *jobs.Manager, owner string) bool {
 	list, err := m.List(ctx, owner, 100)
 	if err != nil {
@@ -65,27 +65,9 @@ func recentCollection(ctx context.Context, m *jobs.Manager, owner string) bool {
 		if j.Request.Mode != "collect_verified" {
 			continue
 		}
-		if j.Status != jobs.Succeeded || j.FinishedAt == nil {
-			return false
-		}
-		age := collectionNow().Sub(*j.FinishedAt)
-		if collectionScanComplete(j.Result) {
-			return age < loginCollectionCooldown
-		}
-		return age < loginIncompleteCollectionCooldown
+		return j.Status == jobs.Succeeded && j.FinishedAt != nil && collectionNow().Sub(*j.FinishedAt) < loginCollectionCooldown
 	}
 	return false
-}
-
-func collectionScanComplete(raw json.RawMessage) bool {
-	var result struct {
-		ScanComplete bool `json:"scan_complete"`
-	}
-	if json.Unmarshal(raw, &result) == nil {
-		return result.ScanComplete
-	}
-	var nested string
-	return json.Unmarshal(raw, &nested) == nil && json.Unmarshal([]byte(nested), &result) == nil && result.ScanComplete
 }
 
 // Existing /api/jobs/{id} and /cancel provide owner-scoped status/events and
