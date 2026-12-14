@@ -1,5 +1,6 @@
 node_modules/
 web/dist/
+ui/dist/
 /desktop/bin/
 /desktop/*.syso
 /desktop/build/windows/nsis/MicrosoftEdgeWebview2Setup.exe

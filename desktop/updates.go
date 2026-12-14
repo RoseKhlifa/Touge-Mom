@@ -246,7 +246,14 @@ func (u *updates) Status() localapp.UpdateStatus {
 }
 
 // Check implements localapp.Updates: the next pass of run checks at once.
+// The status says so straight away, so the window that asked waits for this
+// check's outcome rather than reading the last one's.
 func (u *updates) Check() {
+	u.mu.Lock()
+	if !u.applying && u.status.State != "checking" && u.status.State != "downloading" {
+		u.status.State, u.status.Reason = "checking", ""
+	}
+	u.mu.Unlock()
 	select {
 	case u.trigger <- struct{}{}:
 	default:

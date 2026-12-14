@@ -6,7 +6,7 @@ import type { IconName } from './icons';
 export type SkinMode = 'light' | 'dark' | 'auto';
 export type Tab = 'courses' | 'progress';
 export type CourseTab = 'lab' | 'doc' | 'exam';
-export type SettingsPage = 'model' | 'spend' | 'cloud' | 'account' | 'look' | 'about';
+export type SettingsPage = 'model' | 'spend' | 'cloud' | 'account' | 'run' | 'look' | 'about';
 export type JobAction = 'retry' | 'cancel' | 'stopping';
 
 /** A question before something that cannot simply be undone. */
@@ -18,6 +18,10 @@ export interface Confirm {
   facts?: string[];
   confirm: string;
   cancel?: string;
+  /** A second choice in place of the cancel button; the corner button still cancels. */
+  alt?: { label: string; run: () => void };
+  /** Marks a question that replaces an open one with the same tag. */
+  tag?: string;
   warn?: boolean;
   run: () => void;
 }
@@ -68,8 +72,6 @@ export interface AppState {
   /** The lists that could not be read, as homeworks:<course> or exercises:<course>. */
   failed: Record<string, true>;
   jobs: AnswerJob[];
-  /** How many tasks one account may have waiting or under way at once. */
-  perOwnerPending: number;
   creating: boolean;
   jobActions: Record<string, JobAction>;
   saving: boolean;
@@ -120,7 +122,6 @@ export const useApp = create<AppState>(() => ({
   details: 0,
   failed: {},
   jobs: [],
-  perOwnerPending: 4,
   creating: false,
   jobActions: {},
   saving: false,

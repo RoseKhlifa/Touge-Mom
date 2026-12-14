@@ -38,11 +38,11 @@ if (-not (Test-Path -LiteralPath $MakeNsis)) { throw 'NSIS 3 is needed: https://
 if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 
-# The interface the program carries (-tags bundle).
+# The interface the program carries (-tags bundle): the client's, ui/dist.
 Push-Location -LiteralPath $root
 try {
     Invoke-Tool npm ci --ignore-scripts
-    Invoke-Tool npm run build
+    Invoke-Tool npm run ui:build
 } finally {
     Pop-Location
 }

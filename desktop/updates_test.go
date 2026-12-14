@@ -262,7 +262,12 @@ func TestChecksFollowTheSettingAndTheStudent(t *testing.T) {
 	if automatic != 0 {
 		t.Fatalf("checked %d times with automatic checks off", automatic)
 	}
+	// What the last check found is not this one's answer.
+	u.set(func(s *localapp.UpdateStatus) { s.State = "up_to_date" })
 	u.Check()
+	if state := u.Status().State; state != "checking" {
+		t.Fatalf("asked to check, the status says %q", state)
+	}
 	deadline := time.Now().Add(5 * time.Second)
 	for u.Status().State != "up_to_date" && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)

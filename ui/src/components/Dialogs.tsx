@@ -3,7 +3,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { pendingJob, serviceJob } from '../../../web/src/jobs';
 import { releasesPage } from '../../../web/src/local';
 import { links } from '../api';
-import { applyUpdate, closeLayer, openExternal, skipVersion, updateLater } from '../actions';
+import { applyUpdate, closeLayer, openExternal, skipVersion, updateHolds, updateLater } from '../actions';
 import { helpTopics } from '../help';
 import { Icon, type IconName } from '../icons';
 import { useApp, type Confirm, type Layer } from '../store';
@@ -110,22 +110,26 @@ function UpdateDialog() {
   if (!update) return null;
   const ready = update.state === 'ready';
   const manual = update.state === 'manual';
+  const failed = update.state === 'error';
+  const holds = updateHolds(update);
   const page = update.releasePage || releasesPage;
   const percent = update.total > 0 ? Math.min(100, Math.floor(update.written * 100 / update.total)) : 0;
   const now = ready ? '新版本已经下载好，重启一下就能用。'
     : manual ? `这里没法自动更新：${update.reason}。请到发布页下载安装包。`
-      : update.state === 'downloading' ? '正在下载新版本……'
-        : update.state === 'checking' ? '正在检查更新……' : '已经是最新版本。';
+      : failed ? `${(update.reason || '更新出了问题，稍后会自动再试').replace(/。$/, '')}。也可以到发布页下载安装包。`
+        : update.state === 'downloading' ? '正在下载新版本……'
+          : update.state === 'checking' ? '正在检查更新……'
+            : update.state === 'idle' ? '还没检查过更新。' : '已经是最新版本。';
   const foot = restarting ? null : (
     <>
       {ready ? <button type="button" className="btn red" onClick={() => void applyUpdate()}><Icon name="restart" />重启并更新</button> : null}
-      {manual ? <button type="button" className="btn red" onClick={() => openExternal(page)}><Icon name="external" />去发布页下载</button> : null}
+      {manual || failed ? <button type="button" className="btn red" onClick={() => openExternal(page)}><Icon name="external" />去发布页下载</button> : null}
       {(ready || manual) && !update.required ? <button type="button" className="btn" onClick={skipVersion}>跳过此版本</button> : null}
-      {update.required ? null : <button type="button" className="btn" onClick={ready || manual ? updateLater : closeLayer}>{ready || manual ? '稍后' : '关闭'}</button>}
+      {holds ? null : <button type="button" className="btn" onClick={ready || manual ? updateLater : closeLayer}>{ready || manual ? '稍后' : '关闭'}</button>}
     </>
   );
   return (
-    <DialogShell className="upd" title={update.required ? '需要更新' : '有新版本'} icon="download" warn={update.required} noClose={restarting || update.required} foot={foot}>
+    <DialogShell className="upd" title={update.required ? '需要更新' : '有新版本'} icon="download" warn={update.required} noClose={restarting || holds} foot={foot}>
       <div className="upd-id">
         <div className="upd-top">
           <span className="upd-ver num">v{update.version || local?.version}</span>
@@ -171,9 +175,12 @@ function HelpDialog() {
 
 function ConfirmDialog({ question }: { question: Confirm }) {
   const run = (): void => { closeLayer(); question.run(); };
+  const alt = question.alt;
   return (
     <DialogShell className="narrow" title={question.title} icon={question.icon} warn={question.warn}
-      foot={<><button type="button" className="btn red" onClick={run}>{question.confirm}</button><button type="button" className="btn" onClick={closeLayer}>{question.cancel ?? '取消'}</button></>}>
+      foot={<><button type="button" className="btn red" onClick={run}>{question.confirm}</button>
+        {alt ? <button type="button" className="btn" onClick={() => { closeLayer(); alt.run(); }}>{alt.label}</button>
+          : <button type="button" className="btn" onClick={closeLayer}>{question.cancel ?? '取消'}</button>}</>}>
       <p className="lead">{question.lead}</p>
       {question.facts?.length ? <ul className="facts">{question.facts.map(fact => <li key={fact}><Icon name="tick" /><span>{fact}</span></li>)}</ul> : null}
     </DialogShell>

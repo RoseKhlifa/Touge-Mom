@@ -345,6 +345,19 @@ export interface LocalSettings {
   autoUpdate: boolean;
   /** The program's updater; null where the program does not update itself. */
   update: LocalUpdate | null;
+  /**
+   * The program's work with its window closed: notifications when jobs end,
+   * keeping the computer awake while they run, and closing the window into
+   * the tray. null where the program does not go on working then.
+   */
+  background: LocalBackground | null;
+}
+export interface LocalBackground {
+  notify: boolean;
+  keepAwake: boolean;
+  closeToTray: boolean;
+  /** The computer keeps the notifications from showing (Windows' settings). */
+  noticesOff: boolean;
 }
 /**
  * The desktop program's updater: off (this build does not update itself),
@@ -404,6 +417,9 @@ export interface LocalSettingsUpdate {
   task_spend_limit_fen?: number;
   month_spend_limit_fen?: number;
   auto_update?: boolean;
+  notify?: boolean;
+  keep_awake?: boolean;
+  close_to_tray?: boolean;
 }
 export interface ModelTestResult {
   ok: boolean;

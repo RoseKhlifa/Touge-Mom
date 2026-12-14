@@ -295,10 +295,15 @@ func consumerLiveItems(items []jobs.HomeworkProgress, detail bool) []consumerIte
 			break
 		}
 		entry := consumerItem{
-			Title: item.Title, CourseName: item.CourseName, Status: consumerLiveStatus(item.Status), Reason: consumerReason(item.ReasonCode),
+			Title: item.Title, CourseName: item.CourseName, HomeworkID: max(item.HomeworkID, 0), Status: consumerLiveStatus(item.Status), Reason: consumerReason(item.ReasonCode),
 			TotalLevels: item.TotalLevels, CompletedLevels: item.CompletedLevels, SkippedLevels: item.SkippedLevels,
 			CurrentPosition: item.CurrentPosition, CurrentTitle: item.CurrentTitle, Stage: item.Stage,
 			StartedAt: item.StartedAt, UpdatedAt: item.UpdatedAt,
+		}
+		// The page finds the assignment a row is about by these, as in the
+		// settled result: a single-assignment job's row has no title yet.
+		if educoderIdentifier(item.Course) == nil {
+			entry.Course = item.Course
 		}
 		if entry.Title == "" {
 			// A single-assignment job reports its levels before its own name is
@@ -399,6 +404,11 @@ func consumerView(j jobs.Job, detail bool) consumerJob {
 			out.Result.Reason = consumerReason(specificReason(summary.ReasonCode), specificReason(summary.StopReason), child, summary.ReasonCode, summary.StopReason, summary.Status)
 		}
 	}
+	if req.Scope == "homework" {
+		// The homework's name, once the job has read it (also while it runs,
+		// below), so the page need not call it after its course.
+		out.Result.Title = adminContextText(summary.Title, 500)
+	}
 	if req.Scope == "exercise" {
 		out.Kind = "exercise"
 		out.Result.Title = adminContextText(summary.Title, 500)
@@ -433,6 +443,9 @@ func consumerView(j jobs.Job, detail bool) consumerJob {
 			title = p.CurrentTitle
 		}
 		out.Result.CurrentTitle = strings.TrimSpace(title)
+		if req.Scope == "homework" && out.Result.Title == "" {
+			out.Result.Title = adminContextText(p.CurrentHomeworkTitle, 500)
+		}
 		out.Progress = &consumerProgress{TotalHomeworks: out.Result.TotalHomeworks, CompletedHomeworks: out.Result.CompletedHomeworks, SkippedHomeworks: p.SkippedHomeworks, AttentionHomeworks: p.NeedsServiceHomeworks, TotalLevels: out.Result.TotalLevels, CompletedLevels: out.Result.CompletedLevels, CurrentTitle: out.Result.CurrentTitle}
 		if j.Status == jobs.Running || j.Status == jobs.Queued {
 			out.Progress.CurrentPosition, out.Progress.CurrentLevel = p.CurrentPosition, strings.TrimSpace(p.CurrentTitle)

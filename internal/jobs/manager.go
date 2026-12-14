@@ -435,7 +435,14 @@ func (m *Manager) worker(collection bool) {
 		}
 		m.terminalLocked(r, status, publicLabel(out.ErrorCode, ""), publicText(out.Message, defaultMessage(status)), result)
 		m.notifyLocked()
+		var finished Job
+		if m.cfg.Finished != nil {
+			finished = clone(r.Job)
+		}
 		m.mu.Unlock()
+		if m.cfg.Finished != nil {
+			go m.cfg.Finished(finished)
+		}
 	}
 }
 

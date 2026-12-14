@@ -18,8 +18,8 @@ bin="$desktop/bin"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-# The interface the program carries (-tags bundle).
-(cd "$root" && npm ci --ignore-scripts && npm run build)
+# The interface the program carries (-tags bundle): the client's, ui/dist.
+(cd "$root" && npm ci --ignore-scripts && npm run ui:build)
 
 # The icon, made from the brand logo.
 wails3 generate icons -input "$root/web/assets/brand-logo.png" \

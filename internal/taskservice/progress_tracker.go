@@ -105,6 +105,9 @@ func (t *HomeworkProgressTracker) Observe(phase string, batch *BatchProgress, no
 	if batch == nil {
 		return
 	}
+	if t.state.Title == "" {
+		t.state.Title = batch.HomeworkTitle
+	}
 	if len(batch.Levels) > 0 {
 		t.observeRoster(batch)
 		return

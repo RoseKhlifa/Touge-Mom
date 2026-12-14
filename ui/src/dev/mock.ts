@@ -56,6 +56,7 @@ export function sampleApi(scene: string): EducoderApi {
     cloud: { enabled: true, reachable: true, tooOld: false, minimumVersion: '', pending: 0, sent: scene === 'run' ? 12 : 0 },
     spending: { taskLimitFen: 1500, monthLimitFen: 0, monthSpentFen: ['first', 'nokey'].includes(scene) ? 0 : 236 },
     autoUpdate: true,
+    background: { notify: true, keepAwake: true, closeToTray: true, noticesOff: false },
     update: {
       state: scene === 'run' || scene === 'update' ? 'ready' : 'idle', current: '0.1.209', version: scene === 'run' || scene === 'update' ? '0.1.210' : '',
       notes: '头歌评测排队很久的时候，不再卡在同一关。\n\n## 修复\n\n- 评测排队太久时，先做后面的关，过一会儿再回来重试。\n- 关掉窗口再打开，正在做的作业接着做，不会从头再查一遍。\n\n## 改进\n\n- 设置改成窗口，按类别分页，**花费上限**单独一页。',
@@ -213,6 +214,9 @@ export function sampleApi(scene: string): EducoderApi {
       if (update.first_run_acknowledged !== undefined) local.firstRunAcknowledged = update.first_run_acknowledged;
       if (update.remember_login !== undefined) local.rememberLogin = update.remember_login;
       if (update.auto_update !== undefined) local.autoUpdate = update.auto_update;
+      if (local.background && update.notify !== undefined) local.background.notify = update.notify;
+      if (local.background && update.keep_awake !== undefined) local.background.keepAwake = update.keep_awake;
+      if (local.background && update.close_to_tray !== undefined) local.background.closeToTray = update.close_to_tray;
       if (update.task_spend_limit_fen !== undefined) local.spending.taskLimitFen = update.task_spend_limit_fen;
       if (update.month_spend_limit_fen !== undefined) local.spending.monthLimitFen = update.month_spend_limit_fen;
       return copy(local);

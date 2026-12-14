@@ -150,6 +150,10 @@ type Config struct {
 	Retention      time.Duration
 	EventLimit     int
 	MaxResultBytes int
+	// Finished, when set, receives each job a worker ran to its end, once its
+	// final state is stored, on a goroutine of its own. The desktop client
+	// tells the student with a system notification.
+	Finished func(Job)
 }
 
 type Stats struct {

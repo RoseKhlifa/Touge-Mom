@@ -54,6 +54,18 @@ type Options struct {
 	// Updates is the desktop program's updater; nil where the program does
 	// not update itself.
 	Updates Updates
+	// Background is set where the program goes on working with its window
+	// closed: it sits in the tray, sends system notifications and keeps the
+	// computer awake while jobs run. The settings page then offers these
+	// choices (App.Background).
+	Background bool
+	// JobFinished learns each answer job that ended in a way the student
+	// should hear about, on a goroutine of its own.
+	JobFinished func(web.JobNotice)
+	// NoticesOff reports whether the computer keeps the program's
+	// notifications from showing, which the settings page then says; nil
+	// where the program cannot tell.
+	NoticesOff func() bool
 }
 
 // DefaultDataDir is TougeMom in the user's configuration directory:
@@ -97,6 +109,10 @@ type App struct {
 
 	// updates is the desktop program's updater; nil without one.
 	updates Updates
+	// background is Options.Background.
+	background bool
+	// noticesOff is Options.NoticesOff.
+	noticesOff func() bool
 }
 
 // Open starts the job system in the data directory and applies the saved
@@ -130,7 +146,7 @@ func Open(opts Options) (*App, error) {
 			return nil, errors.New("保存设置失败")
 		}
 	}
-	app := &App{secrets: secrets, dir: dir, openURL: opts.OpenURL, settings: saved, modelKey: key, logf: opts.Logf, updates: opts.Updates}
+	app := &App{secrets: secrets, dir: dir, openURL: opts.OpenURL, settings: saved, modelKey: key, logf: opts.Logf, updates: opts.Updates, background: opts.Background, noticesOff: opts.NoticesOff}
 	if app.logf == nil {
 		app.logf = func(string, ...any) {}
 	}
@@ -170,6 +186,7 @@ func Open(opts Options) (*App, error) {
 	cfg.ResumeStoppedJobs = true
 	// The student's spending limits (spending.go) govern the model's cost.
 	cfg.SpendLimits = true
+	cfg.JobFinished = opts.JobFinished
 	runtime, err := web.NewJobRuntime(cfg)
 	if err != nil {
 		app.closeCloud()
@@ -259,7 +276,51 @@ func (a *App) Close(ctx context.Context) error {
 
 // Busy reports whether answer jobs are queued or running, which quitting
 // would stop.
-func (a *App) Busy() bool { return a.runtime.ActiveAnswers() > 0 }
+func (a *App) Busy() bool { return a.ActiveJobs() > 0 }
+
+// ActiveJobs counts the answer jobs queued or running.
+func (a *App) ActiveJobs() int { return a.runtime.ActiveAnswers() }
+
+// Background is the student's choices about the program's work with its
+// window closed (Options.Background).
+type Background struct {
+	// Notify sends a system notification when a job ends.
+	Notify bool
+	// KeepAwake keeps the computer from sleeping while jobs run.
+	KeepAwake bool
+	// CloseToTray keeps the program at work in the tray when the window is
+	// closed while jobs run; otherwise closing asks to quit.
+	CloseToTray bool
+}
+
+// Background reads the student's current choices.
+func (a *App) Background() Background {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return Background{Notify: !a.settings.NotifyOff, KeepAwake: !a.settings.KeepAwakeOff, CloseToTray: !a.settings.CloseToTrayOff}
+}
+
+// CloseQuestionDue reports whether the student has yet to answer what
+// closing the window while jobs run does: go on in the tray or quit.
+func (a *App) CloseQuestionDue() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return !a.settings.CloseAnswered
+}
+
+// AnswerClose records the student's answer to that question, which is then
+// what closing the window does while jobs run (Background.CloseToTray). It
+// applies for this run even if saving fails.
+func (a *App) AnswerClose(toTray bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	next := a.settings
+	next.CloseAnswered, next.CloseToTrayOff = true, !toTray
+	if err := saveSettings(a.dir, next); err != nil {
+		a.logf("保存设置失败: %v", err)
+	}
+	a.settings = next
+}
 
 // ServeHTTP answers a request of the client's window; see window.
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) { a.window.ServeHTTP(w, r) }
@@ -334,8 +395,20 @@ type settingsView struct {
 	// itself.
 	AutoUpdate bool          `json:"auto_update"`
 	Update     *UpdateStatus `json:"update,omitempty"`
+	// Background is the choices about the program's work with its window
+	// closed; absent where it does not go on working then.
+	Background *backgroundView `json:"background,omitempty"`
 	// Cloud is the shared answer bank's state; absent when it is turned off.
 	Cloud *cloudsync.State `json:"cloud,omitempty"`
+}
+
+type backgroundView struct {
+	Notify      bool `json:"notify"`
+	KeepAwake   bool `json:"keep_awake"`
+	CloseToTray bool `json:"close_to_tray"`
+	// NoticesOff is set when the computer keeps the notifications from
+	// showing (Options.NoticesOff).
+	NoticesOff bool `json:"notices_off,omitempty"`
 }
 
 type modelView struct {
@@ -372,6 +445,9 @@ type settingsUpdate struct {
 	TaskSpendLimitFen  *int64 `json:"task_spend_limit_fen"`
 	MonthSpendLimitFen *int64 `json:"month_spend_limit_fen"`
 	AutoUpdate         *bool  `json:"auto_update"`
+	Notify             *bool  `json:"notify"`
+	KeepAwake          *bool  `json:"keep_awake"`
+	CloseToTray        *bool  `json:"close_to_tray"`
 }
 
 func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
@@ -417,6 +493,16 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.AutoUpdate != nil {
 		next.AutoUpdateOff = !*input.AutoUpdate
+	}
+	if a.background {
+		for _, choice := range []struct {
+			value *bool
+			off   *bool
+		}{{input.Notify, &next.NotifyOff}, {input.KeepAwake, &next.KeepAwakeOff}, {input.CloseToTray, &next.CloseToTrayOff}} {
+			if choice.value != nil {
+				*choice.off = !*choice.value
+			}
+		}
 	}
 	for _, limit := range []struct {
 		value *int64
@@ -497,6 +583,10 @@ func (a *App) viewLocked() settingsView {
 	if a.updates != nil {
 		status := a.updates.Status()
 		view.Update = &status
+	}
+	if a.background {
+		view.Background = &backgroundView{Notify: !a.settings.NotifyOff, KeepAwake: !a.settings.KeepAwakeOff, CloseToTray: !a.settings.CloseToTrayOff,
+			NoticesOff: a.noticesOff != nil && a.noticesOff()}
 	}
 	return view
 }

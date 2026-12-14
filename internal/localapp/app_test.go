@@ -116,6 +116,61 @@ func TestModelKeyLivesInSecretsAndSurvivesRestart(t *testing.T) {
 	}
 }
 
+func TestBackgroundChoicesWhereTheProgramWorksInTheBackground(t *testing.T) {
+	dir, secrets := t.TempDir(), NewMemorySecrets()
+	plain := openTest(t, dir, secrets)
+	if view := settingsOf(t, call(t, plain, http.MethodPost, "/api/local/settings", `{"notify":false}`, nil)); view.Background != nil {
+		t.Fatalf("offered without a background: %+v", view.Background)
+	}
+	if got := plain.Background(); !got.Notify || !got.KeepAwake || !got.CloseToTray {
+		t.Fatalf("changed without a background: %+v", got)
+	}
+	if err := plain.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	muted := false
+	open := func() *App {
+		t.Helper()
+		app, err := Open(Options{DataDir: dir, StaticDir: t.TempDir(), Secrets: secrets, Background: true, NoticesOff: func() bool { return muted }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = app.Close(context.Background()) })
+		return app
+	}
+	app := open()
+	first := settingsOf(t, call(t, app, http.MethodGet, "/api/local/settings", "", nil))
+	if first.Background == nil || *first.Background != (backgroundView{Notify: true, KeepAwake: true, CloseToTray: true}) {
+		t.Fatalf("defaults=%+v", first.Background)
+	}
+	saved := settingsOf(t, call(t, app, http.MethodPost, "/api/local/settings", `{"notify":false,"keep_awake":false}`, nil))
+	if *saved.Background != (backgroundView{CloseToTray: true}) || app.Background() != (Background{CloseToTray: true}) {
+		t.Fatalf("saved=%+v now=%+v", saved.Background, app.Background())
+	}
+	if !app.CloseQuestionDue() || !app.CloseQuestionDue() {
+		t.Fatal("the close question is due until answered")
+	}
+	app.AnswerClose(false)
+	muted = true
+	view := settingsOf(t, call(t, app, http.MethodGet, "/api/local/settings", "", nil))
+	if *view.Background != (backgroundView{NoticesOff: true}) || app.Background() != (Background{}) {
+		t.Fatalf("after quitting instead=%+v now=%+v", view.Background, app.Background())
+	}
+	if err := app.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	again := open()
+	if again.Background() != (Background{}) || again.CloseQuestionDue() {
+		t.Fatalf("after a restart: %+v", again.Background())
+	}
+	again.AnswerClose(true)
+	if again.Background() != (Background{CloseToTray: true}) || again.CloseQuestionDue() {
+		t.Fatalf("back to the tray: %+v", again.Background())
+	}
+}
+
 func TestSettingsRejectBadInput(t *testing.T) {
 	app := openTest(t, t.TempDir(), NewMemorySecrets())
 	for name, body := range map[string]string{

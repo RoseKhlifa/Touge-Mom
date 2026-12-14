@@ -3,12 +3,13 @@
 // and WKWebView on macOS. The window reaches the service in process; nothing
 // listens on the network.
 //
-// Development, from this directory after npm run build in the repository:
+// Development, from this directory after npm run ui:build in the repository:
 //
 //	go run .
 //
-// The packages in build/ embed the interface (-tags bundle) and drop Wails'
-// development tools (-tags production).
+// The packages in build/ embed the interface, ui/dist (-tags bundle), and drop
+// Wails' development tools (-tags production). -web picks another build,
+// such as the workbench in web/ for comparison.
 package main
 
 import (
@@ -62,8 +63,9 @@ func main() {
 	}
 	if err := run(*webDir, chooseDataDir(*dataDir)); err != nil {
 		log.Println("头歌妈妈:", err)
-		os.Exit(1)
+		exit(1)
 	}
+	exit(0)
 }
 
 // dataDirEnv names the data directory, like -data.
@@ -121,7 +123,15 @@ func run(webDir, dataDir string) error {
 		quitting atomic.Bool
 		asking   atomic.Bool
 	)
-	busy := func() bool { return local != nil && local.Busy() }
+	// active counts the answer jobs queued or running, which quitting would stop.
+	active := func() int {
+		n := devJobs()
+		if local != nil {
+			n += local.ActiveJobs()
+		}
+		return n
+	}
+	busy := func() bool { return active() > 0 }
 	// shutdown stops the service: answer jobs still running are recorded as
 	// interrupted. Wails runs it on quitting; on Windows, closing the last
 	// window instead just ends Run, so run calls it after Run as well.
@@ -138,12 +148,24 @@ func run(webDir, dataDir string) error {
 	})
 
 	var app *application.App
+	// showWindow brings the window forward, from the tray too.
+	showWindow := func() {
+		if w := window.Load(); w != nil {
+			if w.IsMinimised() {
+				w.UnMinimise()
+			}
+			w.Show()
+			w.Focus()
+		}
+	}
 	// askToQuit asks before quitting stops answer jobs; quitting goes ahead
-	// only if the student confirms. It is a question dialog because Windows
-	// shows its own button captions only for those (a TaskDialog, which needs
-	// the common-controls manifest in the package; without it the buttons
-	// read 是/否 and keep these meanings). The buttons clear asking: on macOS
-	// the dialog is a sheet on the window and Show returns before the answer.
+	// only if the student confirms. It is the system's dialog, for a window
+	// that does not take the question in its own (ask). It is a question
+	// dialog because Windows shows its own button captions only for those (a
+	// TaskDialog, which needs the common-controls manifest in the package;
+	// without it the buttons read 是/否 and keep these meanings). The buttons
+	// clear asking: on macOS the dialog is a sheet on the window and Show
+	// returns before the answer.
 	askToQuit := func() {
 		if !asking.CompareAndSwap(false, true) {
 			return
@@ -165,13 +187,31 @@ func run(webDir, dataDir string) error {
 		dialog.SetCancelButton(stay)
 		dialog.Show()
 	}
+	// ask puts a question about closing to the student in the window's own
+	// dialog (closeQuestion), with the window brought forward, also from the
+	// tray, so that it is asked over the jobs it is about. A window that does
+	// not say it has the question within closeWait, its page broken or still
+	// loading, gets the system's dialog instead, so the program can always
+	// be quit.
+	var asked, taken atomic.Int64
+	ask := func(kind string) {
+		showWindow()
+		id := asked.Add(1)
+		app.Event.Emit(closeQuestion, map[string]any{"id": id, "kind": kind})
+		time.AfterFunc(closeWait, func() {
+			if taken.Load() < id {
+				log.Println("窗口没有接住关闭的问题，改用系统对话框")
+				askToQuit()
+			}
+		})
+	}
 	quit := func() {
 		if quitting.Load() || !busy() {
 			quitting.Store(true)
 			app.Quit()
 			return
 		}
-		go askToQuit()
+		go ask(closeQuit)
 	}
 	// askForWebView explains that the window cannot be drawn without the
 	// WebView2 Runtime, offers Microsoft's installer and quits.
@@ -206,22 +246,14 @@ func run(webDir, dataDir string) error {
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: appID,
 			// A second launch brings this window forward instead.
-			OnSecondInstanceLaunch: func(application.SecondInstanceData) {
-				if w := window.Load(); w != nil {
-					if w.IsMinimised() {
-						w.UnMinimise()
-					}
-					w.Show()
-					w.Focus()
-				}
-			},
+			OnSecondInstanceLaunch: func(application.SecondInstanceData) { showWindow() },
 		},
 		// Quitting from the Dock or the menu, or Windows closing the last window.
 		ShouldQuit: func() bool {
 			if quitting.Load() || !busy() {
 				return true
 			}
-			go askToQuit()
+			go ask(closeQuit)
 			return false
 		},
 		OnShutdown: shutdown,
@@ -239,6 +271,40 @@ func run(webDir, dataDir string) error {
 		},
 	})
 	app.Menu.SetApplicationMenu(applicationMenu(quit))
+	// The tray icon, the notifications and keeping the computer awake while
+	// jobs run (background.go).
+	bg := newBackground(app, icon, func() *localapp.App { return local }, active, window.Load, showWindow, quit)
+	opts.Background = true
+	opts.NoticesOff = noticesOff
+	opts.JobFinished = bg.finished
+	app.Event.On(closeShown, func(event *application.CustomEvent) {
+		// The window has the question, and those before it: no system
+		// dialog for them.
+		id, ok := event.Data.(float64)
+		for ok {
+			seen := taken.Load()
+			ok = int64(id) > seen && !taken.CompareAndSwap(seen, int64(id))
+		}
+	})
+	app.Event.On(closeAnswer, func(event *application.CustomEvent) {
+		answer, _ := event.Data.(map[string]any)
+		kind, _ := answer["kind"].(string)
+		choice, _ := answer["choice"].(string)
+		if kind == closeTray && local != nil && (choice == closeTray || choice == closeQuit) {
+			local.AnswerClose(choice == closeTray)
+		}
+		switch {
+		case choice == closeQuit, choice == closeTray && !busy():
+			// Quitting stops the jobs, which the student chose; with none
+			// left, closing the window is quitting.
+			quitting.Store(true)
+			app.Quit()
+		case choice == closeTray:
+			if w := window.Load(); w != nil {
+				w.Hide()
+			}
+		}
+	})
 
 	// The in-app updater (updates.go). The installation's random number,
 	// which places it in a staged rollout, comes from the service.
@@ -283,6 +349,7 @@ func run(webDir, dataDir string) error {
 	}
 
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+		bg.start(ctx)
 		if webViewMissing(app) {
 			log.Println("这台电脑没有 WebView2 运行时，无法显示窗口")
 			go askForWebView()
@@ -307,13 +374,22 @@ func run(webDir, dataDir string) error {
 			options.Mac.TitleBar = application.MacTitleBarHiddenInset
 		}
 		w := app.Window.NewWithOptions(options)
-		// Closing the window quits, so it asks first while jobs run.
+		// Closing the window quits, except while jobs run: then the window goes
+		// into the tray and the jobs go on, or, if the student chose so in the
+		// settings, it asks first.
 		w.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
 			if quitting.Load() || !busy() {
 				return
 			}
 			event.Cancel()
-			go askToQuit()
+			switch {
+			case local == nil || !local.Background().CloseToTray:
+				go ask(closeQuit)
+			case local.CloseQuestionDue():
+				go ask(closeTray)
+			default:
+				w.Hide()
+			}
 		})
 		if screen, err := w.GetScreen(); err == nil && screen != nil {
 			w.SetSize(fit(windowWidth, minWidth, screen.WorkArea.Width), fit(windowHeight, minHeight, screen.WorkArea.Height))
@@ -399,30 +475,25 @@ func addRole(menu *application.Menu, role application.Role, label string) {
 	}
 }
 
-// interfaceFiles selects the web interface: the -web directory, the copy
-// built into this program, the web folder next to the program, or ../web in
-// the source tree. -web also takes the client interface's build, ui/dist.
+// interfaceFiles selects the interface: the -web directory, the copy built
+// into this program, or ui/dist in the source tree, from desktop/ or from the
+// repository.
 func interfaceFiles(flagValue string) (fs.FS, string, error) {
 	if flagValue == "" {
 		if bundled := buildinfo.WebAssets(); bundled != nil {
 			return bundled, "", nil
 		}
 	}
-	candidates := []string{}
-	if flagValue != "" {
-		candidates = append(candidates, flagValue)
-	} else {
-		if exe, err := os.Executable(); err == nil {
-			candidates = append(candidates, filepath.Join(filepath.Dir(exe), "web"))
-		}
-		candidates = append(candidates, filepath.Join("..", "web"), "web")
+	candidates := []string{flagValue}
+	if flagValue == "" {
+		candidates = []string{filepath.Join("..", "ui", "dist"), filepath.Join("ui", "dist")}
 	}
 	for _, dir := range candidates {
 		if builtInterface(os.DirFS(dir)) {
 			return nil, dir, nil
 		}
 	}
-	return nil, "", errors.New("找不到界面文件：请先在仓库根目录运行 npm run build，或用 -web 指定 web 目录")
+	return nil, "", errors.New("找不到界面文件：请先在仓库根目录运行 npm run ui:build，或用 -web 指定界面目录")
 }
 
 // viteManifest marks the client interface's build (ui/dist), which the

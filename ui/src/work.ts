@@ -48,9 +48,11 @@ export function attention(jobs: AnswerJob[], course: string): Map<string, string
       if (progressTone(item.status) !== 'support') continue;
       if (item.course && item.course !== course) continue;
       const reason = reasonText(item.reason) || '这次没做完';
-      if (item.homework_id) marks.set(`id:${item.homework_id}`, reason);
+      // A row with an id names its assignment; only one without goes by its
+      // title, which another course may share.
       const title = String(item.title ?? '').trim();
-      if (title) marks.set(`title:${title}`, reason);
+      if (item.homework_id) marks.set(`id:${item.homework_id}`, reason);
+      else if (title) marks.set(`title:${title}`, reason);
     }
   }
   return marks;

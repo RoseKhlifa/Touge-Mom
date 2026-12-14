@@ -50,6 +50,11 @@ describe('homeworkView', () => {
     expect(homeworkView('abc123', homework(6), [starting], none).mark).toBe('todo');
   });
 
+  it('finds a one-assignment task by the id its row carries, before the row has a name', () => {
+    const one = job({ request: { scope: 'homework', course: 'abc123', homework_id: 8, mode: 'submit' }, progress: { current_title: '第一关', homeworks: [item(8, 'processing', { title: '本次作业', completed_levels: 1 })] } });
+    expect(homeworkView('abc123', homework(8), [one], none)).toEqual({ mark: 'now', reason: '', done: 1, total: 4 });
+  });
+
   it('treats a one-assignment task as on it once it runs', () => {
     const one = (status: AnswerJob['status']) => job({ status, request: { scope: 'homework', course: 'abc123', homework_id: 8, mode: 'submit' } });
     expect(homeworkView('abc123', homework(8), [one('running')], none).mark).toBe('now');
@@ -139,6 +144,14 @@ describe('attention', () => {
   it('ignores tasks still under way and other courses', () => {
     expect(attention([{ ...settled, status: 'running' }], 'abc123').size).toBe(0);
     expect(attention([settled], 'other').size).toBe(0);
+  });
+
+  it('gives a row with an id to that assignment only, not to one of the same name', () => {
+    const all = job({ id: 'job-2', status: 'failed', request: { scope: 'all', mode: 'submit' }, result: { homeworks: [item(3, 'support', { course: 'abc123', title: '实验一' })] } });
+    const marks = attention([all], 'abc123');
+    expect(marks.get('id:3')).toBe('这次没做完');
+    expect(marks.has('title:实验一')).toBe(false);
+    expect(homeworkView('abc123', homework(7, { name: '实验一' }), [], marks).reason).toBe('');
   });
 });
 

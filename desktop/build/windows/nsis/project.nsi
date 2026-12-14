@@ -127,4 +127,17 @@ Section "uninstall"
     ## The window's browser cache (desktop/main.go webViewDataPath).
     RMDir /r "$LOCALAPPDATA\TougeMom\WebView2"
     RMDir "$LOCALAPPDATA\TougeMom"
+
+    ## What system notifications registered for the program (Wails'
+    ## notifications service, desktop/background.go): its notification
+    ## activator, named by a random GUID, the icon the notifications show and
+    ## the notification categories.
+    ReadRegStr $0 HKCU "Software\Classes\AppUserModelId\${INFO_PRODUCTNAME}" "CustomActivator"
+    ${If} $0 != ""
+        DeleteRegKey HKCU "Software\Classes\CLSID\$0"
+        Delete "$TEMP\${INFO_PRODUCTNAME}$0.png"
+    ${EndIf}
+    DeleteRegKey HKCU "Software\Classes\AppUserModelId\${INFO_PRODUCTNAME}"
+    DeleteRegKey HKCU "Software\${INFO_PRODUCTNAME}\NotificationCategories"
+    DeleteRegKey /ifempty HKCU "Software\${INFO_PRODUCTNAME}"
 SectionEnd

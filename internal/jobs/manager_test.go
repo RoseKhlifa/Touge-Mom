@@ -384,6 +384,36 @@ func TestFailureDuringSubmissionIsAnOrdinaryFailure(t *testing.T) {
 	waitJob(t, m, "a", j.ID, Failed)
 }
 
+func TestFinishedLearnsEachJobAWorkerEnds(t *testing.T) {
+	finished := make(chan Job, 4)
+	m := testManager(t, Config{Workers: 1, Finished: func(j Job) { finished <- j }})
+	done := submit(t, m, "a", request("done"), func(context.Context, Request, func(Event)) (Outcome, error) {
+		return Outcome{Result: json.RawMessage(`{"status":"completed"}`)}, nil
+	})
+	got := receive(t, finished)
+	if got.ID != done.ID || got.Status != Succeeded || string(got.Result) != `{"status":"completed"}` || got.FinishedAt == nil {
+		t.Fatalf("finished job = %#v", got)
+	}
+	// The job is stored by the time the callback runs.
+	if stored, err := m.Get(context.Background(), "a", done.ID); err != nil || stored.Status != Succeeded {
+		t.Fatalf("stored = %#v, %v", stored, err)
+	}
+
+	started := make(chan struct{})
+	stopped := submit(t, m, "a", request("stopped"), func(ctx context.Context, _ Request, _ func(Event)) (Outcome, error) {
+		close(started)
+		<-ctx.Done()
+		return Outcome{}, ctx.Err()
+	})
+	receive(t, started)
+	if _, err := m.Cancel(context.Background(), "a", stopped.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := receive(t, finished); got.ID != stopped.ID || got.Status != Canceled {
+		t.Fatalf("stopped job = %#v", got)
+	}
+}
+
 func TestTimeoutPanicAndSubsequentWork(t *testing.T) {
 	m := testManager(t, Config{Workers: 1, Timeout: 30 * time.Millisecond})
 	j := submit(t, m, "a", request("timeout"), func(ctx context.Context, _ Request, _ func(Event)) (Outcome, error) {

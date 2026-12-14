@@ -31,6 +31,8 @@ type BatchLevel struct {
 }
 
 type BatchResult struct {
+	// Title names the homework, once it has been read.
+	Title            string       `json:"title,omitempty"`
 	Status           string       `json:"status"`
 	Kind             string       `json:"kind"`
 	Scope            string       `json:"scope"`
@@ -72,6 +74,7 @@ func (s *Service) RunHomework(ctx context.Context, client *educoder.Client, req 
 	emit := func(p BatchProgress, phase, msg string) {
 		if report != nil {
 			p2 := p
+			p2.HomeworkTitle = out.Title
 			// Every update carries a copy of the authoritative level roster.
 			// Levels run one at a time on this goroutine, so the copy is
 			// consistent with the counters next to it.
@@ -111,11 +114,12 @@ func (s *Service) RunHomework(ctx context.Context, client *educoder.Client, req 
 			return nil, fmt.Errorf("课堂中没有作业 %d", req.HomeworkID)
 		}
 	}
+	out.Title = hw.Name
 	// The assignment can still be present in the upstream history list after
 	// its deadline. Do this check before roster resolution or Enter so a direct
 	// homework request cannot create a runtime or reach a mutating operation.
 	if hw.IsClosed(time.Now()) {
-		return &BatchResult{Kind: "homework", Scope: "homework", Status: "deadline_passed", ReasonCode: "deadline_passed"}, nil
+		return &BatchResult{Title: hw.Name, Kind: "homework", Scope: "homework", Status: "deadline_passed", ReasonCode: "deadline_passed"}, nil
 	}
 	if !hw.IsShixun || hw.ShixunIdentifier == "" {
 		out.Status = "unsupported_roster"
@@ -130,7 +134,7 @@ func (s *Service) RunHomework(ctx context.Context, client *educoder.Client, req 
 			return nil, progressErr
 		}
 		if count, valid := requiredHomeworkCount(*hw, progress); valid && count == 0 {
-			return &BatchResult{Kind: "homework", Scope: "homework", Status: "passed", ReasonCode: "no_required_levels", Levels: []BatchLevel{}}, nil
+			return &BatchResult{Title: hw.Name, Kind: "homework", Scope: "homework", Status: "passed", ReasonCode: "no_required_levels", Levels: []BatchLevel{}}, nil
 		}
 		// Enter is allowed only after the selected homework has been positively
 		// resolved from Homeworks; it creates the runtime needed by read APIs.
@@ -146,12 +150,12 @@ func (s *Service) RunHomework(ctx context.Context, client *educoder.Client, req 
 	}
 	var partialRoster *educoder.HomeworkRosterPartialError
 	if err != nil && (!errors.As(err, &partialRoster) || roster == nil) {
-		return &BatchResult{Kind: "homework", Scope: "homework", Status: "unsupported_roster", Diagnostics: []string{err.Error()}}, err
+		return &BatchResult{Title: hw.Name, Kind: "homework", Scope: "homework", Status: "unsupported_roster", Diagnostics: []string{err.Error()}}, err
 	}
 	if partialRoster != nil {
 		for _, diagnostic := range partialRoster.Diagnostics {
 			if strings.Contains(diagnostic, "homework runtime mapping is incomplete") {
-				return &BatchResult{Kind: "homework", Scope: "homework", Status: "unsupported_roster", Diagnostics: partialRoster.Diagnostics}, err
+				return &BatchResult{Title: hw.Name, Kind: "homework", Scope: "homework", Status: "unsupported_roster", Diagnostics: partialRoster.Diagnostics}, err
 			}
 		}
 	}

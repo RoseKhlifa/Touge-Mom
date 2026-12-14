@@ -35,6 +35,18 @@ type settings struct {
 	// AutoUpdateOff stops the automatic checks for updates (updates.go),
 	// which are on by default.
 	AutoUpdateOff bool `json:"auto_update_off,omitempty"`
+	// The desktop program's work in the background (Options.Background), each
+	// on by default: NotifyOff stops the system notifications about finished
+	// jobs, KeepAwakeOff lets the computer sleep while jobs run, and
+	// CloseToTrayOff makes closing the window while jobs run ask to quit
+	// instead of keeping the program at work in the tray.
+	NotifyOff      bool `json:"notify_off,omitempty"`
+	KeepAwakeOff   bool `json:"keep_awake_off,omitempty"`
+	CloseToTrayOff bool `json:"close_to_tray_off,omitempty"`
+	// CloseAnswered records that the student answered, the first time they
+	// closed the window while jobs ran, whether closing keeps the program at
+	// work in the tray (which CloseToTrayOff then holds).
+	CloseAnswered bool `json:"close_answered,omitempty"`
 }
 
 // defaultSettings are the choices before the student makes any.

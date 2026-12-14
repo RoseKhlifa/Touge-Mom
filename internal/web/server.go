@@ -79,6 +79,10 @@ type Config struct {
 	// student sets (JobRuntime.SetSpendLimits): every job carries a wallet,
 	// and the course jobs' built-in ceiling steps aside.
 	SpendLimits bool
+	// JobFinished, when set, learns each answer job that ended in a way the
+	// student should hear about (NoticeFor), on a goroutine of its own. The
+	// desktop client shows it as a system notification.
+	JobFinished func(JobNotice)
 }
 
 func DefaultConfig() Config {

@@ -87,6 +87,8 @@ type Progress struct {
 }
 
 type BatchProgress struct {
+	// HomeworkTitle names the homework once it has been read.
+	HomeworkTitle   string `json:"homework_title,omitempty"`
 	TotalLevels     int    `json:"total_levels"`
 	CompletedLevels int    `json:"completed_levels"`
 	SkippedLevels   int    `json:"skipped_levels"`

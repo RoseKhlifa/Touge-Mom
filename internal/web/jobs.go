@@ -251,7 +251,7 @@ func NewJobRuntime(cfg Config) (*JobRuntime, error) {
 		bank.Close()
 		return nil, err
 	}
-	manager, err := jobs.Open(context.Background(), jobs.Config{Path: filepath.Join(cfg.DataDir, "jobs.sqlite"), Workers: cfg.JobWorkers, QueueSize: cfg.JobQueueSize, PerOwnerPending: cfg.JobPerOwner, PerOwnerRunning: cfg.JobPerOwnerRunning, Timeout: cfg.JobTimeout, CollectionWorkers: cfg.CollectionWorkers})
+	manager, err := jobs.Open(context.Background(), jobs.Config{Path: filepath.Join(cfg.DataDir, "jobs.sqlite"), Workers: cfg.JobWorkers, QueueSize: cfg.JobQueueSize, PerOwnerPending: cfg.JobPerOwner, PerOwnerRunning: cfg.JobPerOwnerRunning, Timeout: cfg.JobTimeout, CollectionWorkers: cfg.CollectionWorkers, Finished: noticeHook(cfg.JobFinished)})
 	if err != nil {
 		bank.Close()
 		return nil, err
@@ -366,7 +366,7 @@ func NewJobRuntime(cfg Config) (*JobRuntime, error) {
 }
 
 func jobHomeworkProgress(req jobs.Request, batch *taskservice.BatchProgress) *jobs.BatchProgress {
-	return &jobs.BatchProgress{CurrentCourse: req.Course, CurrentHomeworkID: req.HomeworkID, TotalLevels: batch.TotalLevels, CompletedLevels: batch.CompletedLevels, SkippedLevels: batch.SkippedLevels, FailedLevels: batch.FailedLevels, CurrentPosition: batch.CurrentPosition, CurrentTitle: batch.CurrentTitle}
+	return &jobs.BatchProgress{CurrentCourse: req.Course, CurrentHomeworkID: req.HomeworkID, CurrentHomeworkTitle: batch.HomeworkTitle, TotalLevels: batch.TotalLevels, CompletedLevels: batch.CompletedLevels, SkippedLevels: batch.SkippedLevels, FailedLevels: batch.FailedLevels, CurrentPosition: batch.CurrentPosition, CurrentTitle: batch.CurrentTitle}
 }
 
 // jobHomeworkProgressList copies the execution package's live snapshot into the

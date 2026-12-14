@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { limitValue, modelTestText, parseYuan, spendingText, updateText, yuan } from '../../../web/src/local';
 import { links } from '../api';
 import { askLogout, checkUpdate, closeLayer, confirm, openExternal, openHelp, openUpdate, saveLocal, setSkin, testModel, toast } from '../actions';
+import { shell } from '../env';
 import { beijing, clockOf, cloudState, providerName } from '../format';
 import { Icon, type IconName } from '../icons';
 import { useApp, type SettingsPage } from '../store';
@@ -14,6 +15,7 @@ const pages: [SettingsPage, string, IconName, boolean][] = [
   ['spend', '花费', 'wallet', true],
   ['cloud', '云端题库', 'cloud', true],
   ['account', '账号', 'user', true],
+  ['run', '通知与运行', 'bell', true],
   ['look', '外观', 'sun', false],
   ['about', '关于与更新', 'info', false],
 ];
@@ -90,22 +92,24 @@ function ModelPage() {
 }
 
 function SpendPage() {
-  const { local, saving } = useApp(useShallow(state => ({ local: state.local!, saving: state.saving })));
-  const spending = local.spending;
+  const spending = useApp(state => state.local!.spending);
   const [task, setTask] = useState(limitValue(spending.taskLimitFen));
   const [month, setMonth] = useState(limitValue(spending.monthLimitFen));
-  useEffect(() => { setTask(limitValue(spending.taskLimitFen)); setMonth(limitValue(spending.monthLimitFen)); }, [spending.taskLimitFen, spending.monthLimitFen]);
-  const save = (): void => {
-    const taskFen = parseYuan(task), monthFen = parseYuan(month);
-    if (taskFen === null || monthFen === null) { toast('上限填 0 到 10000 元，最多两位小数；空着表示不限。', 'warn', 5000); return; }
-    if (taskFen === spending.taskLimitFen && monthFen === spending.monthLimitFen) return;
-    void saveLocal({ task_spend_limit_fen: taskFen, month_spend_limit_fen: monthFen },
-      `已保存：每次任务${taskFen ? `最多 ${yuan(taskFen)} 元` : '不限'}，每月${monthFen ? `最多 ${yuan(monthFen)} 元` : '不限'}。`);
+  // Each field follows its own saved value, so saving one never undoes what
+  // is being typed into the other.
+  useEffect(() => setTask(limitValue(spending.taskLimitFen)), [spending.taskLimitFen]);
+  useEffect(() => setMonth(limitValue(spending.monthLimitFen)), [spending.monthLimitFen]);
+  const save = (field: 'task' | 'month'): void => {
+    const fen = parseYuan(field === 'task' ? task : month);
+    if (fen === null) { toast('上限填 0 到 10000 元，最多两位小数；空着表示不限。', 'warn', 5000); return; }
+    if (fen === (field === 'task' ? spending.taskLimitFen : spending.monthLimitFen)) return;
+    const amount = fen ? `最多 ${yuan(fen)} 元` : '不限';
+    void saveLocal(field === 'task' ? { task_spend_limit_fen: fen } : { month_spend_limit_fen: fen }, field === 'task' ? `已保存：每次任务${amount}。` : `已保存：每月${amount}。`);
   };
   const line = spendingText(spending);
-  const limitInput = (value: string, change: (value: string) => void, label: string) => (
-    <><input className="inp short num" inputMode="decimal" value={value} placeholder="不限" aria-label={label} disabled={saving}
-      onChange={event => change(event.target.value)} onBlur={save} onKeyDown={event => { if (event.key === 'Enter') save(); }} /><span>元</span></>
+  const limitInput = (field: 'task' | 'month', value: string, change: (value: string) => void, label: string) => (
+    <><input className="inp short num" inputMode="decimal" value={value} placeholder="不限" aria-label={label}
+      onChange={event => change(event.target.value)} onBlur={() => save(field)} onKeyDown={event => { if (event.key === 'Enter') save(field); }} /><span>元</span></>
   );
   return (
     <>
@@ -119,8 +123,8 @@ function SpendPage() {
       {line.warn ? <div className="warnline"><Icon name="bang" /><span>{line.text}</span></div> : null}
       <Sub>上限</Sub>
       <div className="cards">
-        <Card icon="wallet" title="每次任务最多花" desc="到了上限，需要模型的关会停下，云端题库里有答案的照常做">{limitInput(task, setTask, '每次任务最多花多少元')}</Card>
-        <Card icon="clock" title="每月最多花" desc="空着表示不限">{limitInput(month, setMonth, '每月最多花多少元')}</Card>
+        <Card icon="wallet" title="每次任务最多花" desc="到了上限，需要模型的关会停下，云端题库里有答案的照常做">{limitInput('task', task, setTask, '每次任务最多花多少元')}</Card>
+        <Card icon="clock" title="每月最多花" desc="空着表示不限">{limitInput('month', month, setMonth, '每月最多花多少元')}</Card>
       </div>
       <p className="legal">只算调用模型的钱，从你自己的 key 里扣；云端题库里有答案的关不花钱。金额按用量估算，实际以模型平台的账单为准。</p>
     </>
@@ -163,6 +167,33 @@ function AccountPage() {
           onChange={value => void saveLocal({ remember_login: value }, value ? '下次打开会自动登录。' : '已关掉记住登录，保存的登录状态删掉了。')} />
       </Card>
     </div>
+  );
+}
+
+function RunPage() {
+  const { run, saving } = useApp(useShallow(state => ({ run: state.local!.background!, saving: state.saving })));
+  const mac = shell === 'mac';
+  return (
+    <>
+      {run.notify && run.noticesOff ? <div className="warnline" role="status"><Icon name="bang" /><span>Windows 的通知现在是关着的，作业做完的提醒弹不出来。要看到提醒，请在 Windows 设置里打开“通知”。</span></div> : null}
+      <div className="cards">
+        <Card icon="bell" title="做完了通知我" desc="作业做完或者没做完，都在屏幕角上提醒你；窗口开在面前的时候不打扰">
+          <Switch checked={run.notify} label="做完了通知我" disabled={saving}
+            onChange={value => void saveLocal({ notify: value }, value ? '作业做完会通知你。' : '不再发通知。')} />
+        </Card>
+        <Card icon="coffee" title="做作业时不让电脑睡眠" desc="有作业在做，电脑就不会自己睡过去，屏幕照常会关。合上笔记本的盖子还是会睡">
+          <Switch checked={run.keepAwake} label="做作业时不让电脑睡眠" disabled={saving}
+            onChange={value => void saveLocal({ keep_awake: value }, value ? '做作业时电脑不会自己睡眠。' : '做作业时电脑会照常睡眠，睡着的时候作业会停下。')} />
+        </Card>
+        <Card icon="tray" title={mac ? '关掉窗口时在后台接着做' : '关掉窗口时收进托盘'}
+          desc={mac ? '有作业在做时关掉窗口，头歌妈妈在后台接着做，点程序坞里的图标可以打开。关掉这一项，会先问你要不要退出'
+            : '有作业在做时关掉窗口，头歌妈妈收进右下角的托盘接着做。关掉这一项，会先问你要不要退出'}>
+          <Switch checked={run.closeToTray} label={mac ? '关掉窗口时在后台接着做' : '关掉窗口时收进托盘'} disabled={saving}
+            onChange={value => void saveLocal({ close_to_tray: value }, value ? (mac ? '关掉窗口时会在后台接着做。' : '关掉窗口时会收进托盘接着做。') : '关掉窗口时会先问你要不要退出。')} />
+        </Card>
+      </div>
+      <p className="legal">没有作业在做的时候，关掉窗口就是退出。</p>
+    </>
   );
 }
 
@@ -232,10 +263,10 @@ function AboutPage() {
 
 export function SettingsDialog() {
   const { page, local } = useApp(useShallow(state => ({ page: state.settingsPage, local: state.local })));
-  const shown = pages.filter(([, , , client]) => !client || local);
+  const shown = pages.filter(([key, , , client]) => key === 'run' ? Boolean(local?.background) : !client || local);
   const current = shown.find(([key]) => key === page) ?? shown[shown.length - 1];
   const body = current[0] === 'model' ? <ModelPage /> : current[0] === 'spend' ? <SpendPage /> : current[0] === 'cloud' ? <CloudPage />
-    : current[0] === 'account' ? <AccountPage /> : current[0] === 'look' ? <LookPage /> : <AboutPage />;
+    : current[0] === 'account' ? <AccountPage /> : current[0] === 'run' ? <RunPage /> : current[0] === 'look' ? <LookPage /> : <AboutPage />;
   return (
     <div className="dlg set" role="dialog" aria-modal="true" aria-label="设置">
       <nav className="set-nav" aria-label="设置分类">

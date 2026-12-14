@@ -9,7 +9,7 @@ import type {
   Homework,
   JobList,
   JobRequest,
-  LocalSettings, LocalSettingsUpdate, LocalUpdate, LocalUpdateState, ModelTestResult, ResumeStatus,
+  LocalBackground, LocalSettings, LocalSettingsUpdate, LocalUpdate, LocalUpdateState, ModelTestResult, ResumeStatus,
   QuestionBankSummary,
   SupportTicket, SupportTicketDetail, TicketCategory, TicketStatus, TicketList, TicketListOptions, TicketCreateRequest, TicketReplyRequest,
   User,
@@ -61,7 +61,13 @@ function normalizeLocalSettings(value: unknown): LocalSettings {
     spending: { taskLimitFen: count(spending.task_limit_fen) ?? 0, monthLimitFen: count(spending.month_limit_fen) ?? 0, monthSpentFen: count(spending.month_spent_fen) ?? null },
     autoUpdate: root.auto_update === true,
     update: root.update == null ? null : normalizeLocalUpdate(root.update),
+    background: root.background == null ? null : normalizeLocalBackground(root.background),
   };
+}
+
+function normalizeLocalBackground(value: unknown): LocalBackground {
+  const root = asRecord(value);
+  return { notify: root.notify !== false, keepAwake: root.keep_awake !== false, closeToTray: root.close_to_tray !== false, noticesOff: root.notices_off === true };
 }
 
 const updateStates: readonly LocalUpdateState[] = ['off', 'idle', 'checking', 'up_to_date', 'downloading', 'ready', 'manual', 'error'];

@@ -40,13 +40,13 @@ jobs:
             desktop/go.sum
       - uses: actions/setup-node@v7
         with:
-          node-version: 25
+          node-version: 24
       - run: npm ci --ignore-scripts
       - run: npm test
       - run: npm run typecheck
       - run: go vet ./...
       - run: go test ./...
-      # The packaged client embeds web/dist, which npm test built. Windows needs
+      # The packaged client embeds ui/dist, which npm test built. Windows needs
       # no cgo; Wails' cgo-free macOS backend type-checks the macOS files.
       - name: 桌面端检查
         working-directory: desktop
@@ -69,7 +69,7 @@ jobs:
             desktop/go.sum
       - uses: actions/setup-node@v7
         with:
-          node-version: 25
+          node-version: 24
       - name: 准备工具
         shell: pwsh
         run: |
@@ -110,7 +110,7 @@ jobs:
             desktop/go.sum
       - uses: actions/setup-node@v7
         with:
-          node-version: 25
+          node-version: 24
       - name: 准备工具
         run: go install github.com/wailsapp/wails/v3/cmd/wails3@${{ env.WAILS_VERSION }}
       - name: 测试

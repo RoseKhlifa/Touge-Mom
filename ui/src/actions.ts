@@ -4,6 +4,7 @@ import { canCancelJob, canRetryJob, jobTitle, pendingJob, serviceJob, serviceSta
 import { modelTestText, yuan } from '../../web/src/local';
 import type { AnswerJob, Course, Exercise, JobRequest, LocalSettingsUpdate, LocalUpdate, ModelTestResult, User } from '../../web/src/types';
 import { api, links } from './api';
+import { answerClose, shell, type CloseKind } from './env';
 import { useApp, type Confirm, type CourseTab, type Layer, type SettingsPage, type SkinMode, type Tab, type Toast } from './store';
 import { courseWork, homeworkPickable } from './work';
 
@@ -47,13 +48,53 @@ export function openLayer(layer: Layer): void {
   set(state => ({ fly: null, layers: [...state.layers.filter(item => item.kind === 'confirm' || item.kind !== layer.kind), layer] }));
 }
 export function closeLayer(): void {
-  const { layers, restarting } = get();
+  const { layers, restarting, local } = get();
   const top = layers[layers.length - 1];
-  if (!top || (top.kind === 'update' && restarting)) return;
+  if (!top || (top.kind === 'update' && (restarting || updateHolds(local?.update)))) return;
   set({ layers: layers.slice(0, -1) });
 }
+/**
+ * A required update keeps its window open, Escape and a click beside it
+ * included: this version can no longer be used. An attempt that failed lets
+ * it go, with the release page to download from.
+ */
+export function updateHolds(update: LocalUpdate | null | undefined): boolean {
+  return Boolean(update?.required) && update?.state !== 'error';
+}
 export function confirm(question: Omit<Confirm, 'kind'>): void {
+  if (question.tag) set(state => ({ layers: state.layers.filter(layer => layer.kind !== 'confirm' || layer.tag !== question.tag) }));
   openLayer({ kind: 'confirm', ...question });
+}
+
+/**
+ * The program's question when the window is closed while jobs run
+ * (onCloseQuestion): the first time, whether closing keeps it at work in the
+ * tray, which is remembered; after choosing to be asked, whether to quit.
+ */
+export function askClose(kind: CloseKind): void {
+  const mac = shell === 'mac', run = get().local?.background;
+  const told = run?.notify && !run.noticesOff ? '，做完会通知你' : '';
+  if (kind === 'tray') {
+    confirm({
+      tag: 'close', icon: 'tray', title: '头歌妈妈还在做作业',
+      lead: mac ? `关掉窗口后，头歌妈妈在后台接着做作业${told}。` : `关掉窗口后，头歌妈妈收进右下角的托盘，接着做作业${told}。`,
+      facts: [
+        mac ? '点程序坞里的头歌妈妈，或者菜单栏里的图标，可以再打开窗口' : '点托盘里的图标，可以再打开窗口',
+        '现在退出的话，作业先暂停，下次打开头歌妈妈并登录后接着做',
+        '选好就记下了，以后可以在“设置 → 通知与运行”里改',
+      ],
+      confirm: mac ? '在后台接着做' : '收进托盘',
+      alt: { label: '退出', run: () => answerClose('tray', 'quit') },
+      run: () => answerClose('tray', 'tray'),
+    });
+    return;
+  }
+  confirm({
+    tag: 'close', icon: 'out', title: '还有作业正在做', warn: true,
+    lead: '退出后这些作业会暂停，下次打开头歌妈妈并登录后自动接着做，已经完成的关卡不受影响。',
+    confirm: '退出', cancel: '继续做作业',
+    run: () => answerClose('quit', 'quit'),
+  });
 }
 /** Settings open at a page; anything above them closes. */
 export function openSettings(page?: SettingsPage): void {
@@ -89,8 +130,9 @@ export function openExternal(url: string): void {
 /** boot asks the service who is signed in, reopening the remembered sign-in first. */
 export async function boot(): Promise<void> {
   const mine = ++session;
-  let local = null;
-  try { local = await api.localSettings(); } catch { /* A plain browser has no client settings. */ }
+  // A plain browser has no client settings; a later try keeps what the first read.
+  let local = get().local;
+  try { local = await api.localSettings(); } catch { /* Kept as it was. */ }
   if (mine !== session) return;
   set({ local, firstRun: local && !local.firstRunAcknowledged ? 1 : 0 });
   if (local) {
@@ -246,7 +288,7 @@ export async function loadJobs(): Promise<void> {
     set(state => {
       const jobActions = { ...state.jobActions };
       for (const job of jobs) if (jobActions[job.id] === 'stopping' && !pendingJob(job)) delete jobActions[job.id];
-      return { jobs, jobActions, perOwnerPending: list.capacity?.per_owner_pending || state.perOwnerPending };
+      return { jobs, jobActions };
     });
     settled(before, jobs);
   } catch (error) {
@@ -297,8 +339,14 @@ async function loadJobDetail(id: string): Promise<void> {
   if (mine === session && watched === id) detailTimer = window.setTimeout(() => void loadJobDetail(id), 3000);
 }
 
-/** Keys of requests whose answer did not arrive; trying again reuses them, so nothing is made twice. */
-const pendingKeys = new Map<string, string>();
+/**
+ * Keys of requests whose answer did not arrive, because the connection failed:
+ * trying the same again soon reuses the key, so nothing is made twice. Any
+ * refusal from the service settles the key, and a key is reused for a few
+ * minutes only; later, the same request is a new task.
+ */
+const pendingKeys = new Map<string, { key: string; at: number }>();
+const keyReuse = 5 * 60_000;
 
 async function createJobs(requests: JobRequest[], started: string): Promise<void> {
   if (get().creating || !requests.length) return;
@@ -306,9 +354,13 @@ async function createJobs(requests: JobRequest[], started: string): Promise<void
   set({ creating: true, coach: false });
   const results = await Promise.allSettled(requests.map(request => {
     const target = JSON.stringify(request);
-    const key = pendingKeys.get(target) ?? crypto.randomUUID();
-    pendingKeys.set(target, key);
-    return api.createJob({ ...request, idempotency_key: key }).then(job => { pendingKeys.delete(target); return job; });
+    const kept = pendingKeys.get(target);
+    const entry = kept && Date.now() - kept.at < keyReuse ? kept : { key: crypto.randomUUID(), at: Date.now() };
+    pendingKeys.set(target, entry);
+    return api.createJob({ ...request, idempotency_key: entry.key }).then(job => { pendingKeys.delete(target); return job; }, (error: unknown) => {
+      if (error instanceof ApiRequestError && error.status >= 400) pendingKeys.delete(target);
+      throw error;
+    });
   }));
   if (mine !== session) return;
   const made = results.flatMap(result => result.status === 'fulfilled' && result.value?.id ? [result.value] : []);
@@ -331,7 +383,8 @@ function startFacts(): string[] {
   const model = !local || local.model.configured
     ? `没有答案的用模型来做，${limit > 0 ? `这次最多花 ${yuan(limit)} 元` : '这次不设花费上限'}。`
     : '还没设置模型：题库里没有答案的关会先等着。';
-  return ['云端题库里有答案的关直接用，不花钱。', model, '已经满分的关会跳过，选做的关不做。', '程序开着就会一直做；关掉窗口，下次打开接着做。'];
+  const closing = !local?.background?.closeToTray ? '退出程序以后，下次打开接着做。' : shell === 'mac' ? '关掉窗口也会在后台接着做。' : '关掉窗口也会收进托盘接着做。';
+  return ['云端题库里有答案的关直接用，不花钱。', model, '已经满分的关会跳过，选做的关不做。', `程序开着就会一直做；${closing}`];
 }
 const startLabel = (): string => get().local && !get().local?.model.configured ? '先做题库里有的' : '开始做';
 const busy = (text: string): boolean => {
@@ -372,11 +425,6 @@ export function askStartPicked(course: Course): void {
   const list = courseCache.peekHomeworks(course.identifier)?.data ?? [];
   const picked = list.filter(homework => get().picked.includes(homework.id) && homeworkPickable(course, homework));
   if (!picked.length) { clearPicks(); return; }
-  const room = Math.max(0, get().perOwnerPending - get().jobs.filter(pendingJob).length);
-  if (picked.length > room) {
-    toast(`一次最多开始 ${room || get().perOwnerPending} 份，先少选几份。`, 'warn', 5000);
-    return;
-  }
   confirm({
     icon: 'play', title: `开始做选中的 ${picked.length} 份作业？`,
     lead: `${course.name}：${picked.map(homework => homework.name).join('、')}`, facts: startFacts(), confirm: startLabel(),
@@ -438,20 +486,26 @@ export async function refreshLocal(): Promise<void> {
 }
 
 /** saveLocal saves client settings and says done on success; it reports whether it saved. */
-export async function saveLocal(update: LocalSettingsUpdate, done = ''): Promise<boolean> {
-  if (get().saving) return false;
-  set({ saving: true });
-  if (update.api_key !== undefined || update.clear_api_key || update.model_base_url !== undefined) set({ modelTest: null });
-  try {
-    set({ local: await api.updateLocalSettings(update) });
-    if (done) toast(done);
-    return true;
-  } catch (error) {
-    toast(message(error, '保存失败，请稍后重试'), 'warn', 5000);
-    return false;
-  } finally {
-    set({ saving: false });
-  }
+let saves: Promise<unknown> = Promise.resolve();
+/** saveLocal saves settings; one made while another is under way follows it, so none is lost. */
+export function saveLocal(update: LocalSettingsUpdate, done = ''): Promise<boolean> {
+  const run = async (): Promise<boolean> => {
+    set({ saving: true });
+    if (update.api_key !== undefined || update.clear_api_key || update.model_base_url !== undefined) set({ modelTest: null });
+    try {
+      set({ local: await api.updateLocalSettings(update) });
+      if (done) toast(done);
+      return true;
+    } catch (error) {
+      toast(message(error, '保存失败，请稍后重试'), 'warn', 5000);
+      return false;
+    } finally {
+      set({ saving: false });
+    }
+  };
+  const next = saves.then(run);
+  saves = next.catch(() => undefined);
+  return next;
 }
 
 /** testModel asks the model service for the key's balance; quiet tells only the page. */
@@ -532,9 +586,11 @@ export function skipVersion(): void {
   toast(`已跳过 v${version}，有更新的版本时再提醒。`);
 }
 /** How the restart into an update went, once, in the first run after it. */
+let announced = false;
 function announceUpdateResult(update: LocalUpdate | null): void {
   const result = update?.result;
-  if (!result) return;
+  if (!result || announced) return;
+  announced = true;
   if (result.ok) toast(`已经更新到 v${result.version}。`, 'ok', 6000);
   else toast(`更新到 v${result.version} 没有成功，还在用 v${result.from}。`, 'warn', 9000, { label: '去发布页', run: () => openExternal(links.releases) });
 }

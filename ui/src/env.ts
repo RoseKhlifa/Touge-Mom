@@ -16,7 +16,10 @@ interface WailsWindow {
 }
 interface WailsRuntime {
   Window: WailsWindow;
-  Events: { On(name: string, callback: () => void): () => void };
+  Events: {
+    On(name: string, callback: (event: { data: unknown }) => void): () => void;
+    Emit(name: string, data?: unknown): Promise<boolean>;
+  };
 }
 
 type Host = { chrome?: { webview?: { postMessage?: unknown } }; webkit?: { messageHandlers?: { external?: { postMessage?: unknown } } } };
@@ -63,6 +66,32 @@ export function watchMaximised(report: (maximised: boolean) => void): () => void
   ask();
   window.addEventListener('resize', later);
   return () => { live = false; clearTimeout(timer); window.removeEventListener('resize', later); };
+}
+
+/**
+ * Closing the window while jobs run: the program asks the page to put a
+ * question in its own dialog. tray asks, the first time, whether closing
+ * keeps the program at work in the tray (the background on macOS) or quits,
+ * which is then what closing does; quit asks whether to quit and stop the
+ * jobs. The page says at once that it has the question, or the program asks
+ * in the system's dialog instead (desktop/notice.go).
+ */
+export type CloseKind = 'tray' | 'quit';
+
+export function onCloseQuestion(ask: (kind: CloseKind) => void): void {
+  void wails().then(r => {
+    r?.Events.On('tougemom:close-question', event => {
+      const data = event.data as { id?: unknown; kind?: unknown } | null;
+      if (data?.kind !== 'tray' && data?.kind !== 'quit') return;
+      void r.Events.Emit('tougemom:close-shown', data.id);
+      ask(data.kind);
+    });
+  });
+}
+
+/** Tells the program the student's choice: go on in the tray, or quit. */
+export function answerClose(kind: CloseKind, choice: CloseKind): void {
+  void wails().then(r => r?.Events.Emit('tougemom:close-answer', { kind, choice }));
 }
 
 /**
