@@ -10,8 +10,9 @@ import (
 )
 
 // With the student's spending limits (the desktop client), every job carries
-// a wallet with the task limit in force as it starts, and the month's
-// spending can be read for the settings page. The hosted service has neither.
+// the wallet with the limits in force, and the month's spending and the calls
+// by question can be read for the settings page. The hosted service has no
+// limits.
 func TestTheStudentsSpendingLimitsGoWithEveryJob(t *testing.T) {
 	for _, name := range []string{"DEEPSEEK_API_KEY_FILE", "DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL"} {
 		t.Setenv(name, "")
@@ -35,7 +36,7 @@ func TestTheStudentsSpendingLimitsGoWithEveryJob(t *testing.T) {
 
 	hosted := open(false)
 	hosted.SetSpendLimits(1, 1)
-	if spend.JobFrom(hosted.jobContext(ctx)) != nil {
+	if spend.From(hosted.jobContext(ctx)) != nil {
 		t.Fatal("a hosted job got a wallet")
 	}
 	if _, err := hosted.Spending(ctx); err == nil {
@@ -44,32 +45,35 @@ func TestTheStudentsSpendingLimitsGoWithEveryJob(t *testing.T) {
 
 	desktop := open(true)
 	desktop.SetSpendLimits(100, 1000)
-	job := spend.JobFrom(desktop.jobContext(ctx))
-	if job == nil {
+	wallet := spend.From(desktop.jobContext(ctx))
+	if wallet == nil {
 		t.Fatal("a desktop job has no wallet")
 	}
 	var limit *spend.LimitError
-	if _, err := job.Reserve(ctx, 101); !errors.As(err, &limit) || limit.Scope != spend.ScopeTask {
-		t.Fatalf("task limit: %v", err)
+	if _, err := wallet.Reserve(ctx, "level:c/1/g", 1001); !errors.As(err, &limit) || limit.Scope != spend.ScopeMonth {
+		t.Fatalf("month limit: %v", err)
 	}
-	hold, err := job.Reserve(ctx, 60)
+	hold, err := wallet.Reserve(ctx, "level:c/1/g", 60)
 	if err != nil {
 		t.Fatal(err)
 	}
 	summary, err := desktop.Spending(ctx)
-	if err != nil || summary.TaskLimit != 100 || summary.MonthLimit != 1000 || summary.Spent != 60 {
+	if err != nil || summary.QuestionLimit != 100 || summary.MonthLimit != 1000 || summary.Spent != 60 {
 		t.Fatalf("summary %+v %v", summary, err)
 	}
-	hold.Settle(0, true)
-	// A job started after the limit changed takes the new one.
-	desktop.SetSpendLimits(0, 1000)
-	if hold, err := spend.JobFrom(desktop.jobContext(ctx)).Reserve(ctx, 500); err != nil {
-		t.Fatalf("no task limit: %v", err)
+	hold.Release()
+	// Every job shares the one wallet: a new limit applies to the next call.
+	desktop.SetSpendLimits(0, 0)
+	if hold, err := spend.From(desktop.jobContext(ctx)).Reserve(ctx, "level:c/1/g", 5000); err != nil {
+		t.Fatalf("no limits: %v", err)
 	} else {
-		hold.Settle(0, true)
+		hold.Release()
+	}
+	if log, err := desktop.SpendByQuestion(ctx, 10); err != nil || len(log) != 0 {
+		t.Fatalf("an empty ledger lists %+v %v", log, err)
 	}
 
-	for _, code := range []string{"spend_limit_task", "spend_limit_month"} {
+	for _, code := range []string{"spend_limit_question", "spend_limit_month", "spend_limit_task"} {
 		if got := consumerReason(code); got != code {
 			t.Fatalf("%s is published as %q", code, got)
 		}

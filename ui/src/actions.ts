@@ -2,7 +2,7 @@ import { ApiRequestError } from '../../web/src/api';
 import { CourseDetailsCache } from '../../web/src/course-cache';
 import { canCancelJob, canRetryJob, jobTitle, pendingJob, serviceJob, serviceStatus } from '../../web/src/jobs';
 import { modelTestText, yuan } from '../../web/src/local';
-import type { AccountChange, AnswerJob, Course, Exercise, JobRequest, LocalAccount, LocalSettingsUpdate, LocalUpdate, ModelTestResult, User } from '../../web/src/types';
+import type { AccountChange, AnswerJob, Course, Exercise, JobRequest, LocalAccount, LocalSettingsUpdate, LocalUpdate, ModelList, ModelTestResult, QuestionSpending, User } from '../../web/src/types';
 import { api, links } from './api';
 import { answerClose, shell, type CloseKind } from './env';
 import type { HelpTopic } from './help';
@@ -466,9 +466,9 @@ async function createJobs(requests: JobRequest[], started: string): Promise<void
 
 function startFacts(): string[] {
   const local = get().local;
-  const limit = local?.spending.taskLimitFen ?? 0;
+  const limit = local?.spending.questionLimitFen ?? 0;
   const model = !local || local.model.configured
-    ? `没有答案的用模型来做，${limit > 0 ? `这次最多花 ${yuan(limit)} 元` : '这次不设花费上限'}。`
+    ? `没有答案的用模型来做，${limit > 0 ? `每道题最多花 ${yuan(limit)} 元` : '每道题不设花费上限'}。`
     : '还没设置模型：题库里没有答案的关会先等着。';
   const closing = !local?.background?.closeToTray ? '退出程序以后，下次打开接着做。' : shell === 'mac' ? '关掉窗口也会在后台接着做。' : '关掉窗口也会收进托盘接着做。';
   return ['云端题库里有答案的关直接用，不花钱。', model, '已经满分的关会跳过，选做的关不做。', `程序开着就会一直做；${closing}`];
@@ -578,7 +578,7 @@ let saves: Promise<unknown> = Promise.resolve();
 export function saveLocal(update: LocalSettingsUpdate, done = ''): Promise<boolean> {
   const run = async (): Promise<boolean> => {
     set({ saving: true });
-    if (update.api_key !== undefined || update.clear_api_key || update.model_base_url !== undefined) set({ modelTest: null });
+    if (update.api_key !== undefined || update.clear_api_key || update.model_base_url !== undefined || update.model !== undefined) set({ modelTest: null });
     try {
       set({ local: await api.updateLocalSettings(update) });
       if (done) toast(done);
@@ -595,15 +595,31 @@ export function saveLocal(update: LocalSettingsUpdate, done = ''): Promise<boole
   return next;
 }
 
-/** testModel asks the model service for the key's balance; quiet tells only the page. */
+/**
+ * testModel checks the key with the model service: DeepSeek's balance, or
+ * another service's models; quiet tells only the page.
+ */
 export async function testModel(quiet = false): Promise<ModelTestResult | null> {
   if (get().testing) return null;
   set({ testing: true });
   let result: ModelTestResult;
-  try { result = await api.testLocalModel(); } catch { result = { ok: false, error: 'network', balances: [] }; }
+  try { result = await api.testLocalModel(); } catch { result = { ok: false, error: 'network', balances: [], listed: false, models: 0, missing: false }; }
   set({ testing: false, modelTest: result, modelTestAt: Date.now() });
   if (!quiet) toast(modelTestText(result), result.ok ? 'ok' : 'warn', 5000);
   return result;
+}
+
+/**
+ * listModels asks a model service which models it has, with the key typed or,
+ * for the saved address, the saved key; a failure comes back as what to say.
+ */
+export async function listModels(baseUrl: string, apiKey: string): Promise<ModelList | string> {
+  try { return await api.listLocalModels(baseUrl, apiKey); } catch (error) { return message(error, '没能获取模型，请稍后再试'); }
+}
+
+/** loadSpending reads the spending log; a failure comes back as what to say. */
+export async function loadSpending(): Promise<QuestionSpending[] | string> {
+  try { return await api.localSpending(100); } catch (error) { return message(error, '暂时读不到花费记录'); }
 }
 
 // ------------------------------------------------------------------ updates

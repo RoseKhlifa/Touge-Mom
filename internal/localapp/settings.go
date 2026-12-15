@@ -14,6 +14,14 @@ import (
 type settings struct {
 	// ModelBaseURL overrides the model service address; empty is DeepSeek.
 	ModelBaseURL string `json:"model_base_url,omitempty"`
+	// Model is the model every call asks for (answer.Config.Model); empty is
+	// DeepSeek's own choice, a fast model first and a stronger one when it
+	// fails. ModelInputFen and ModelOutputFen are what a model other than
+	// DeepSeek's costs, in fen per million tokens; zero takes the defaults
+	// (models.go).
+	Model          string `json:"model,omitempty"`
+	ModelInputFen  int64  `json:"model_input_fen,omitempty"`
+	ModelOutputFen int64  `json:"model_output_fen,omitempty"`
 	// UploadAnswersOff turns off sharing passed answers with the shared
 	// question bank, which is on by default.
 	UploadAnswersOff bool `json:"upload_answers_off,omitempty"`
@@ -22,10 +30,11 @@ type settings struct {
 	// InstallID is the random number of this installation that the cloud
 	// bank's per-installation limits count by (cloudbank.NewInstallID).
 	InstallID string `json:"install_id,omitempty"`
-	// TaskSpendLimitFen is the most one job may spend on the model, in fen
-	// (see spending.go); zero is no limit. A file without it gets
-	// defaultTaskSpendLimitFen.
-	TaskSpendLimitFen int64 `json:"task_spend_limit_fen"`
+	// QuestionSpendLimitFen is the most one question may spend on the model,
+	// in fen (see spending.go); zero is no limit. A file without it gets
+	// defaultQuestionSpendLimitFen: versions before 0.1.219 limited a whole
+	// job instead (task_spend_limit_fen, now ignored).
+	QuestionSpendLimitFen int64 `json:"question_spend_limit_fen"`
 	// MonthSpendLimitFen is the most a calendar month may spend; zero is no
 	// limit, the default.
 	MonthSpendLimitFen int64 `json:"month_spend_limit_fen,omitempty"`
@@ -48,7 +57,7 @@ type settings struct {
 
 // defaultSettings are the choices before the student makes any.
 func defaultSettings() settings {
-	return settings{TaskSpendLimitFen: defaultTaskSpendLimitFen}
+	return settings{QuestionSpendLimitFen: defaultQuestionSpendLimitFen}
 }
 
 const settingsFile = "settings.json"
@@ -68,14 +77,23 @@ func loadSettings(dir string) (settings, error) {
 		// next save replaces it.
 		return defaultSettings(), nil
 	}
-	if !validSpendLimit(out.TaskSpendLimitFen) {
-		out.TaskSpendLimitFen = defaultTaskSpendLimitFen
+	if !validSpendLimit(out.QuestionSpendLimitFen) {
+		out.QuestionSpendLimitFen = defaultQuestionSpendLimitFen
 	}
 	if !validSpendLimit(out.MonthSpendLimitFen) {
 		out.MonthSpendLimitFen = 0
 	}
 	if out.ModelBaseURL != "" && !validBaseURL(out.ModelBaseURL) {
 		out.ModelBaseURL = ""
+	}
+	if !validModelName(out.Model) {
+		out.Model = ""
+	}
+	if !validModelPrice(out.ModelInputFen) {
+		out.ModelInputFen = 0
+	}
+	if !validModelPrice(out.ModelOutputFen) {
+		out.ModelOutputFen = 0
 	}
 	if !cloudbank.ValidInstallID(out.InstallID) {
 		out.InstallID = ""

@@ -1,7 +1,7 @@
 // The desktop client's own screens: the settings page, the first-run notice
 // and the reminder to add a model key. The hosted web version never shows
 // them; it has no /api/local endpoints.
-import type { LocalSettings, LocalSpending, LocalUpdate, ModelTestResult } from './types.js';
+import type { LocalModel, LocalSettings, LocalSpending, LocalUpdate, ModelTestResult, QuestionSpending } from './types.js';
 import { escapeHtml as e, icon } from './ui.js';
 
 /** The client serves its page from this computer; touge.mom never does. */
@@ -10,7 +10,7 @@ export function isLocalHost(hostname: string): boolean {
   return host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1' || host.endsWith('.localhost');
 }
 
-export interface LocalSettingsUi { saving: boolean; testing: boolean; test: ModelTestResult | null; error: string; limitError: string; restarting: boolean }
+export interface LocalSettingsUi { saving: boolean; testing: boolean; test: ModelTestResult | null; error: string; limitError: string; restarting: boolean; models: string[]; serviceError: string }
 
 /** Every release, for a version this program cannot install itself. */
 export const releasesPage = 'https://github.com/RoseKhlifa/Touge-Mom/releases';
@@ -99,6 +99,14 @@ export function yuan(fen: number): string {
   return fen % 100 === 0 ? String(fen / 100) : (fen / 100).toFixed(2);
 }
 
+/**
+ * liText writes an amount in li (0.001 yuan) as yuan: to the fen when it is
+ * whole fen, else to the li, which single calls of the model often come to.
+ */
+export function liText(li: number): string {
+  return li % 10 === 0 ? yuan(li / 10) : (li / 1000).toFixed(3);
+}
+
 /** limitValue is a limit as its input shows it: empty for no limit. */
 export function limitValue(fen: number): string {
   return fen > 0 ? yuan(fen) : '';
@@ -128,17 +136,38 @@ export function spendingText(s: LocalSpending): { text: string; warn: boolean } 
 }
 
 export function modelTestText(result: ModelTestResult): string {
+  if (result.ok && result.listed) {
+    return result.missing ? `连上了，但这个服务列出的 ${result.models} 个模型里没有你选的模型：检查模型名` : '连接正常，这个服务有你选的模型';
+  }
   if (result.ok) {
     const money = result.balances.map(item => `${item.total} ${item.currency === 'CNY' ? '元' : item.currency}`).join('、');
     return money ? `连接正常，账户余额 ${money}` : '连接正常';
   }
   switch (result.error) {
     case 'not_configured': return '还没有填写 API key';
-    case 'unauthorized': return 'API key 无效：请检查是否复制完整，或在模型平台重新创建一个';
+    case 'unauthorized': return result.listed ? 'API key 无效：检查 key 是不是这个服务的、有没有复制完整' : 'API key 无效：请检查是否复制完整，或在模型平台重新创建一个';
     case 'payment_required': return '账户余额不足：请到模型平台充值';
-    case 'unsupported': return '这个接口地址不支持查询余额，无法验证 key，但不影响使用';
+    case 'unsupported': return result.listed ? '这个服务没有模型列表，没法验证 key，但不影响使用' : '这个接口地址不支持查询余额，无法验证 key，但不影响使用';
     default: return '连接不上模型服务：请检查网络后再试';
   }
+}
+
+/** The model the client asks for: DeepSeek's own choice, or the one chosen. */
+export function modelChoiceText(model: LocalModel): string {
+  return model.model || '自动：按题目难度选 DeepSeek 的模型';
+}
+
+/**
+ * questionName names a question of the spending log: a title, and a line
+ * saying which homework and level or exam paper it is.
+ */
+export function questionName(q: QuestionSpending): { title: string; where: string } {
+  if (q.kind === 'level') {
+    const level = q.position > 0 ? `第 ${q.position} 关` : '';
+    return { title: q.title || level || '没记下名字的一关', where: (q.homework ? `《${q.homework}》` : '') + (q.title ? level : '') };
+  }
+  if (q.kind === 'exercise') return { title: q.title || '没记下名字的试卷', where: '考试' };
+  return { title: '没记下是哪道题', where: '较早版本记的花费' };
 }
 
 /** One line about the shared answer bank for the settings page. */
@@ -172,10 +201,10 @@ export function renderLocalSettings(s: LocalSettings, ui: LocalSettingsUi): stri
   </section>
   <section class="card local-settings" aria-labelledby="local-spend-title">
     <h2 id="local-spend-title">花费上限</h2>
-    <p>只管调用模型的花费，云端题库有答案的关卡不花钱。到了上限，需要模型的关卡会停下，其余的照常做完。</p>
+    <p>只管调用模型的花费，云端题库有答案的关卡不花钱。一道题花到上限还没做出来，就先放下，接着做别的题；本月花到上限，需要模型的关卡都会停下。</p>
     <p class="local-note ${spending.warn ? 'warn' : 'ok'}" role="status">${e(spending.text)}</p>
     <div class="local-limits">
-      <label class="local-limit"><span>每次任务最多花</span><input id="local-task-limit" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value="${e(limitValue(s.spending.taskLimitFen))}" placeholder="不限"><span>元</span></label>
+      <label class="local-limit"><span>每道题最多花</span><input id="local-question-limit" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value="${e(limitValue(s.spending.questionLimitFen))}" placeholder="不限"><span>元</span></label>
       <label class="local-limit"><span>每月最多花</span><input id="local-month-limit" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value="${e(limitValue(s.spending.monthLimitFen))}" placeholder="不限"><span>元</span></label>
       <button class="btn" type="button" data-action="local-save-limits" ${ui.saving ? 'disabled' : ''}>保存</button>
     </div>
@@ -195,10 +224,19 @@ export function renderLocalSettings(s: LocalSettings, ui: LocalSettingsUi): stri
     <label class="local-check"><input type="checkbox" id="local-upload" data-action="local-upload" ${s.uploadAnswers ? 'checked' : ''} ${ui.saving ? 'disabled' : ''}><span>把正式评测的结果匿名分享到云端题库</span></label>
     <p class="subtext">只分享题目、答案和评测结果，不含账号、姓名和课堂信息；代码里出现你的姓名或登录名时不分享。关掉以后仍然可以查云端题库。</p>
   </section>
-  <details class="card local-settings">
-    <summary>高级：模型接口地址</summary>
-    <p class="subtext">默认使用 DeepSeek。如果用兼容 DeepSeek 接口的其他服务，在这里填它的地址；留空恢复默认。</p>
-    <div class="local-field"><input id="local-base-url" type="url" spellcheck="false" value="${e(model.baseUrl)}" placeholder="https://api.deepseek.com" aria-label="模型接口地址"><button class="btn" type="button" data-action="local-save-base-url" ${ui.saving ? 'disabled' : ''}>保存</button></div>
+  <details class="card local-settings" ${model.baseUrl || model.model ? 'open' : ''}>
+    <summary>高级：模型服务</summary>
+    <p class="subtext">默认使用 DeepSeek，按题目难度自动选模型。用其他兼容 OpenAI 接口的服务时，填它的地址（一般以 /v1 结尾），先在上面保存这个服务的 key，再获取模型、选一个；地址留空恢复 DeepSeek。</p>
+    <div class="local-field"><input id="local-base-url" type="url" spellcheck="false" value="${e(model.baseUrl)}" placeholder="https://api.deepseek.com" aria-label="模型接口地址"><button class="btn" type="button" data-action="local-list-models" ${ui.saving ? 'disabled' : ''}>获取模型</button></div>
+    <div class="local-field"><input id="local-model" type="text" spellcheck="false" autocomplete="off" list="local-model-list" value="${e(model.model)}" placeholder="空着：自动选 DeepSeek 的模型" aria-label="模型"><datalist id="local-model-list">${ui.models.map(name => `<option value="${e(name)}"></option>`).join('')}</datalist></div>
+    ${ui.models.length ? `<p class="subtext">这个服务有 ${ui.models.length} 个模型，点上面的输入框可以选。</p>` : ''}
+    <div class="local-limits">
+      <label class="local-limit"><span>输入每百万 token</span><input id="local-model-input" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value="${e(model.priced ? yuan(model.inputFen) : '')}" placeholder="10"><span>元</span></label>
+      <label class="local-limit"><span>输出每百万 token</span><input id="local-model-output" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" value="${e(model.priced ? yuan(model.outputFen) : '')}" placeholder="30"><span>元</span></label>
+      <button class="btn" type="button" data-action="local-save-model" ${ui.saving ? 'disabled' : ''}>保存</button>
+    </div>
+    <p class="subtext">价格只对 DeepSeek 以外的模型有用，用来估算花费、执行上限；空着按输入 10 元、输出 30 元算。</p>
+    ${ui.serviceError ? `<p class="local-note warn" role="alert">${e(ui.serviceError)}</p>` : ''}
   </details>
   ${renderUpdateCard(s, ui)}`;
 }

@@ -4,8 +4,8 @@
 // Only development builds contain this file.
 import { ApiRequestError, type EducoderApi, type WechatLoginResult, type WechatLoginStart } from '../../../web/src/api';
 import type {
-  AccountChange, AnswerJob, Course, Exercise, Homework, JobList, JobRequest, LocalAccount, LocalSettings, LocalSettingsUpdate, LocalUpdate, ModelTestResult, ProgressItem,
-  ResumeStatus, SignInChoice, User,
+  AccountChange, AnswerJob, Course, Exercise, Homework, JobList, JobRequest, LocalAccount, LocalSettings, LocalSettingsUpdate, LocalUpdate, ModelList, ModelTestResult, ProgressItem,
+  QuestionSpending, ResumeStatus, SignInChoice, SpendingCall, User,
 } from '../../../web/src/types';
 
 type Mark = 'ok' | 'warn' | '';
@@ -35,6 +35,21 @@ const sleep = (ms: number): Promise<void> => new Promise(resolve => window.setTi
 const iso = (msAgo: number): string => new Date(Date.now() - msAgo).toISOString();
 const minutes = 60_000, hours = 60 * minutes, days = 24 * hours;
 
+const deepSeekModels = ['deepseek-flash', 'deepseek-v4-pro'];
+const relayModels = ['Qwen/Qwen3-Coder-480B-A35B-Instruct', 'Qwen/Qwen3-235B-A22B-Instruct-2507', 'deepseek-ai/DeepSeek-V3.2', 'moonshotai/Kimi-K2-Instruct-0905', 'zai-org/GLM-4.6', 'gpt-4o-mini'];
+/** The address as the client keeps it: the endpoint cut off, /v1 on a bare host other than DeepSeek's. */
+function serviceAddress(raw: string): string {
+  let value = raw.trim().replace(/\/+$/, '').replace(/\/(chat\/completions|models)$/i, '');
+  if (/^https?:\/\/[^/]+$/i.test(value) && !/^https:\/\/api\.deepseek\.com$/i.test(value)) value += '/v1';
+  return value;
+}
+const call = (msAgo: number, model: string, input: number, cached: number, output: number, li: number, latency: number, known = true): SpendingCall => ({
+  at: new Date(Date.now() - msAgo).toISOString(), model, inputTokens: input, cachedInputTokens: cached, outputTokens: output, costLi: li, known, latencyMs: latency,
+});
+const question = (q: Omit<QuestionSpending, 'costLi' | 'course' | 'homeworkId' | 'exerciseId'> & Partial<QuestionSpending>): QuestionSpending => ({
+  course: '', homeworkId: 0, exerciseId: 0, ...q, costLi: q.calls.reduce((sum, item) => sum + item.costLi, 0),
+});
+
 export function sampleApi(scene: string): EducoderApi {
   const samples: Sample[] = plan.map(([course, id, name, deadline, count]) => {
     const marks = scene === 'done' ? 'o'.repeat(count) : starts[scene]?.[id] ?? '_'.repeat(count);
@@ -54,7 +69,7 @@ export function sampleApi(scene: string): EducoderApi {
 
   const local: LocalSettings = {
     version: '0.1.209', dataDir: 'C:\\Users\\示例\\AppData\\Roaming\\TougeMom', secretStore: 'keychain',
-    model: { configured: !['first', 'nokey'].includes(scene), keyHint: 'sk-…a1b2', baseUrl: '' },
+    model: { configured: !['first', 'nokey'].includes(scene), keyHint: 'sk-…a1b2', baseUrl: '', model: '', priced: false, inputFen: 0, outputFen: 0, knownModels: deepSeekModels },
     uploadAnswers: true, firstRunAcknowledged: !first,
     accounts: first ? [] : [
       { id: '4567890', name: '示例同学', account: '13000000000', login: 'sample-student', way: 'password', password: false, session: true, auto: scene !== 'signedout', current: signed },
@@ -62,7 +77,7 @@ export function sampleApi(scene: string): EducoderApi {
       { id: '4567892', name: '示例同学丙', account: '', login: 'sample-three', way: 'wechat', password: false, session: false, auto: false, current: false },
     ],
     cloud: { enabled: true, reachable: true, tooOld: false, minimumVersion: '', pending: 0, sent: scene === 'run' ? 12 : 0 },
-    spending: { taskLimitFen: 1500, monthLimitFen: 0, monthSpentFen: ['first', 'nokey'].includes(scene) ? 0 : 236 },
+    spending: { questionLimitFen: 50, monthLimitFen: 0, monthSpentFen: ['first', 'nokey'].includes(scene) ? 0 : 236 },
     autoUpdate: true,
     background: { notify: true, keepAwake: true, closeToTray: true, noticesOff: false },
     update: {
@@ -72,6 +87,23 @@ export function sampleApi(scene: string): EducoderApi {
       releasePage: 'https://github.com/RoseKhlifa/Touge-Mom/releases/tag/v0.1.210', required: false, written: 0, total: scene === 'run' || scene === 'update' ? 30_452_736 : 0, reason: '', result: null,
     },
   };
+
+  const prices = { input: 1000, output: 3000 };
+  const minute = 60_000, hour = 60 * minute, day = 24 * hour;
+  const spendingLog: QuestionSpending[] = ['first', 'nokey'].includes(scene) ? [] : [
+    question({ question: 'level:ds2026/102/g3', kind: 'level', course: 'ds2026', homeworkId: 102, homework: '栈与队列应用', position: 3, title: '表达式求值', passed: true, capped: false,
+      calls: [call(26 * minute, 'deepseek-flash', 5214, 3072, 2133, 9, 14_300), call(23 * minute, 'deepseek-flash', 6420, 5120, 2611, 11, 17_800), call(19 * minute, 'deepseek-v4-pro', 7408, 5248, 5390, 40, 41_200)] }),
+    question({ question: 'level:os2026/202/g3', kind: 'level', course: 'os2026', homeworkId: 202, homework: '虚拟内存实验', position: 3, title: '页面置换算法', passed: false, capped: true,
+      calls: [call(3 * hour, 'deepseek-flash', 8120, 0, 3302, 15, 22_100), call(3 * hour - 4 * minute, 'deepseek-v4-pro', 9874, 6144, 7712, 61, 58_400),
+        call(3 * hour - 9 * minute, 'deepseek-v4-pro', 11_532, 8192, 9120, 75, 66_900), call(3 * hour - 15 * minute, 'deepseek-v4-pro', 13_906, 10_240, 12_804, 104, 81_300),
+        call(3 * hour - 22 * minute, 'deepseek-v4-pro', 15_120, 12_288, 16_384, 131, 95_700), call(3 * hour - 30 * minute, 'deepseek-v4-pro', 16_840, 14_336, 16_384, 135, 97_200)] }),
+    question({ question: 'level:ds2026/101/g5', kind: 'level', course: 'ds2026', homeworkId: 101, homework: '顺序表与链表', position: 5, title: '单链表逆置', passed: true, capped: false,
+      calls: [call(day + 2 * hour, 'deepseek-flash', 4630, 0, 1874, 8, 12_600)] }),
+    question({ question: 'exercise:db2026/9001', kind: 'exercise', course: 'db2026', exerciseId: 9001, homework: '', position: 0, title: '第一次单元测验', passed: true, capped: false,
+      calls: [call(2 * day, 'deepseek-flash', 9102, 0, 3811, 16, 29_400), call(2 * day - 2 * minute, 'deepseek-flash', 3220, 2048, 1290, 5, 9_800)] }),
+    question({ question: '', kind: '', homework: '', position: 0, title: '', passed: false, capped: false,
+      calls: [call(6 * day, 'deepseek-flash', 4100, 0, 1900, 300, 0, false)] }),
+  ];
 
   const homework = (sample: Sample): Homework => ({
     id: sample.id, name: sample.name, homeworkKind: 'shixun', automaticSupported: true, status: '进行中', deadline: sample.deadline, canEnter: true,
@@ -235,20 +267,43 @@ export function sampleApi(scene: string): EducoderApi {
       await sleep(300);
       if (update.api_key) local.model = { ...local.model, configured: true, keyHint: `sk-…${update.api_key.slice(-4)}` };
       if (update.clear_api_key) local.model = { ...local.model, configured: false, keyHint: '' };
-      if (update.model_base_url !== undefined) local.model = { ...local.model, baseUrl: update.model_base_url };
+      if (update.model_base_url !== undefined) local.model = { ...local.model, baseUrl: serviceAddress(update.model_base_url) };
+      if (update.model !== undefined) {
+        if (/\s/.test(update.model)) throw new ApiRequestError('模型名不对：最多 200 个字符，不能有空格', 400, 'INVALID_MODEL');
+        local.model = { ...local.model, model: update.model };
+      }
+      if (update.model_input_fen !== undefined) prices.input = update.model_input_fen || 1000;
+      if (update.model_output_fen !== undefined) prices.output = update.model_output_fen || 3000;
+      const priced = local.model.model !== '' && !deepSeekModels.includes(local.model.model);
+      local.model = { ...local.model, priced, inputFen: priced ? prices.input : 0, outputFen: priced ? prices.output : 0 };
       if (update.upload_answers !== undefined) local.uploadAnswers = update.upload_answers;
       if (update.first_run_acknowledged !== undefined) local.firstRunAcknowledged = update.first_run_acknowledged;
       if (update.auto_update !== undefined) local.autoUpdate = update.auto_update;
       if (local.background && update.notify !== undefined) local.background.notify = update.notify;
       if (local.background && update.keep_awake !== undefined) local.background.keepAwake = update.keep_awake;
       if (local.background && update.close_to_tray !== undefined) local.background.closeToTray = update.close_to_tray;
-      if (update.task_spend_limit_fen !== undefined) local.spending.taskLimitFen = update.task_spend_limit_fen;
+      if (update.question_spend_limit_fen !== undefined) local.spending.questionLimitFen = update.question_spend_limit_fen;
       if (update.month_spend_limit_fen !== undefined) local.spending.monthLimitFen = update.month_spend_limit_fen;
       return copy(local);
     },
     async testLocalModel(): Promise<ModelTestResult> {
       await sleep(900);
-      return local.model.configured ? { ok: true, error: '', balances: [{ currency: 'CNY', total: '18.40' }] } : { ok: false, error: 'not_configured', balances: [] };
+      const none = { balances: [], listed: false, models: 0, missing: false };
+      if (!local.model.configured) return { ok: false, error: 'not_configured', ...none };
+      if (local.model.priced) return { ok: true, error: '', ...none, listed: true, models: relayModels.length, missing: !relayModels.includes(local.model.model) };
+      return { ok: true, error: '', ...none, balances: [{ currency: 'CNY', total: '18.40' }] };
+    },
+    // Any address lists models but one with "fail" in it, which refuses the key.
+    async listLocalModels(baseUrl: string, apiKey: string): Promise<ModelList> {
+      await sleep(800);
+      const address = serviceAddress(baseUrl);
+      if (!apiKey && address !== local.model.baseUrl) throw new ApiRequestError('先填这个服务的 API key，再获取模型', 400, 'API_KEY_REQUIRED');
+      if (/fail/i.test(address)) throw new ApiRequestError('这个服务不认这个 API key：检查 key 是不是这个服务的、有没有复制完整', 502, 'MODEL_LIST_FAILED');
+      return { baseUrl: address, models: address === '' || /^https:\/\/api\.deepseek\.com$/i.test(address) ? [...deepSeekModels] : [...relayModels] };
+    },
+    async localSpending(): Promise<QuestionSpending[]> {
+      await sleep(350);
+      return copy(spendingLog);
     },
     async openExternal(url) { console.info('open', url); },
     async resumeLogin(): Promise<ResumeStatus> { await sleep(300); return signed ? 'resumed' : 'none'; },

@@ -634,6 +634,8 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 		}
 	}()
 	target := state.Target
+	// The level the model's calls are recorded and limited for.
+	question := questionbank.LevelQuestion(target.Course, target.HomeworkID, target.Game)
 	// The files hashes of the answers the shared bank verified (see
 	// adoptShared).
 	var sharedVerified map[string]bool
@@ -860,9 +862,10 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 				}
 			}
 			// The desktop client's spending limits come on top of this run's own
-			// budget: the call reserves its estimate against the job's and the
-			// month's limit, and settles once the ledger records it.
-			hold, holdErr := spend.JobFrom(ctx).Reserve(ctx, estimate.CostMicroUSD)
+			// budget: the level's limit counts what the ledger recorded for it,
+			// and the call holds its estimate against the month's limit until
+			// the ledger records it.
+			hold, holdErr := spend.From(ctx).Reserve(ctx, question, estimate.CostMicroUSD)
 			if holdErr != nil {
 				var limit *spend.LimitError
 				if !errors.As(holdErr, &limit) {
@@ -878,8 +881,8 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 				_ = s.persist(ctx, result.RunID, state, result.Status, created)
 				return result, nil
 			}
-			// Any return before the settlement below releases the reservation.
-			defer hold.Settle(0, true)
+			// Any return before the release below releases the reservation.
+			defer hold.Release()
 			stage(req, "generating", "正在生成或修复候选答案")
 			dispatched := false
 			gen, ge, billed := s.generateOnce(ctx, generationKey(providerReq), providerReq, func() error {
@@ -926,17 +929,13 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 					priceVersion = "provider-estimate"
 				}
 				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				usageErr = s.store.RecordUsage(cleanup, questionbank.Usage{RunID: result.RunID, CandidateID: 0, Provider: "deepseek", Model: model, PricingVersion: priceVersion, InputTokens: gen.Usage.PromptTokens, CachedInputTokens: gen.Usage.CacheHitTokens, OutputTokens: gen.Usage.CompletionTokens, ReservedMicroUSD: estimate.CostMicroUSD, CostMicroUSD: gen.CostMicroUSD, Status: usageStatus, FinishReason: gen.FinishReason, LatencyMillis: gen.Duration.Milliseconds()})
+				usageErr = s.store.RecordUsage(cleanup, questionbank.Usage{RunID: result.RunID, Question: question, CandidateID: 0, Provider: "deepseek", Model: model, PricingVersion: priceVersion, InputTokens: gen.Usage.PromptTokens, CachedInputTokens: gen.Usage.CacheHitTokens, OutputTokens: gen.Usage.CompletionTokens, ReservedMicroUSD: estimate.CostMicroUSD, CostMicroUSD: gen.CostMicroUSD, Status: usageStatus, FinishReason: gen.FinishReason, LatencyMillis: gen.Duration.Milliseconds()})
 				cancel()
 			}
 			// The ledger has the call now, so what it cost replaces its
 			// reservation. A call another run sent for the same request cost
 			// this run nothing.
-			if billed {
-				hold.Settle(gen.CostMicroUSD, gen.CostKnown)
-			} else {
-				hold.Settle(0, true)
-			}
+			hold.Release()
 			if usageErr != nil {
 				state.LastCandidate = &gen.Candidate
 				result.Status = "usage_persistence_failed"

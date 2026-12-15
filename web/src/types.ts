@@ -333,7 +333,7 @@ export interface LocalSettings {
   dataDir: string;
   /** 'memory' means no system keychain: the key is lost when the client quits. */
   secretStore: 'keychain' | 'memory';
-  model: { configured: boolean; keyHint: string; baseUrl: string };
+  model: LocalModel;
   uploadAnswers: boolean;
   firstRunAcknowledged: boolean;
   /**
@@ -356,6 +356,24 @@ export interface LocalSettings {
    * the tray. null where the program does not go on working then.
    */
   background: LocalBackground | null;
+}
+/** The model service the desktop client calls: its address, key and model. */
+export interface LocalModel {
+  configured: boolean;
+  keyHint: string;
+  /** The service's address; empty is DeepSeek's (api.deepseek.com). */
+  baseUrl: string;
+  /** The chosen model; empty is DeepSeek's own choice, by how hard the level is. */
+  model: string;
+  /**
+   * The client prices the chosen model by inputFen and outputFen, fen per
+   * million tokens; DeepSeek's models it prices itself.
+   */
+  priced: boolean;
+  inputFen: number;
+  outputFen: number;
+  /** DeepSeek's models, which the client prices itself; any other model needs a price. */
+  knownModels: string[];
 }
 /** An account the desktop client lists on its sign-in page and account menu. */
 export interface LocalAccount {
@@ -423,8 +441,12 @@ export interface LocalUpdate {
 }
 /** Amounts are in fen (0.01 yuan), estimated from the model's prices. */
 export interface LocalSpending {
-  /** The most one task, and one calendar month, may spend; 0 is no limit. */
-  taskLimitFen: number;
+  /**
+   * The most one question (a level, or an exam paper), and one calendar
+   * month, may spend; 0 is no limit. A question that reached its limit gets
+   * no more calls; the last call may take it a little over.
+   */
+  questionLimitFen: number;
   monthLimitFen: number;
   /** This month's spending so far, or null when it could not be read. */
   monthSpentFen: number | null;
@@ -453,8 +475,12 @@ export interface LocalSettingsUpdate {
   model_base_url?: string;
   upload_answers?: boolean;
   first_run_acknowledged?: boolean;
+  /** The model, empty for DeepSeek's own choice, and its price in fen per million tokens (0 for the default). */
+  model?: string;
+  model_input_fen?: number;
+  model_output_fen?: number;
   /** Spending limits in fen; 0 is no limit. */
-  task_spend_limit_fen?: number;
+  question_spend_limit_fen?: number;
   month_spend_limit_fen?: number;
   auto_update?: boolean;
   notify?: boolean;
@@ -466,4 +492,51 @@ export interface ModelTestResult {
   /** not_configured, unauthorized, payment_required, unsupported or network. */
   error: string;
   balances: { currency: string; total: string }[];
+  /**
+   * The test asked for the service's models, as it does for a model other
+   * than DeepSeek's: models counts them, missing says that the chosen model
+   * is not among them.
+   */
+  listed: boolean;
+  models: number;
+  missing: boolean;
+}
+/** The models a service offers, at the address as the client will use it. */
+export interface ModelList {
+  baseUrl: string;
+  models: string[];
+}
+/** One call of the model for a question, in the desktop client's spending log. */
+export interface SpendingCall {
+  /** When the answer came back (ISO time). */
+  at: string;
+  model: string;
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  /** In li (0.001 yuan); when known is false the service did not say, and it is what the call could have cost. */
+  costLi: number;
+  known: boolean;
+  latencyMs: number;
+}
+/** One question in the desktop client's spending log: what its calls of the model cost. */
+export interface QuestionSpending {
+  /** Empty for calls recorded before the client noted their question. */
+  question: string;
+  /** level (a homework's level) or exercise (an exam paper); empty when not known. */
+  kind: 'level' | 'exercise' | '';
+  course: string;
+  homeworkId: number;
+  exerciseId: number;
+  homework: string;
+  /** The level's place in its homework, from 1; 0 when not known. */
+  position: number;
+  title: string;
+  /** The sum of its calls' costs, in li (0.001 yuan). */
+  costLi: number;
+  /** Oldest first. */
+  calls: SpendingCall[];
+  passed: boolean;
+  /** Not passed and at the question limit in force: it gets no more calls until the limit goes up. */
+  capped: boolean;
 }

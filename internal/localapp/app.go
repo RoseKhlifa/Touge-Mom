@@ -190,9 +190,9 @@ func Open(opts Options) (*App, error) {
 		app.closeCloud()
 		return nil, err
 	}
-	runtime.SetSpendLimits(fenToMicroUSD(saved.TaskSpendLimitFen), fenToMicroUSD(saved.MonthSpendLimitFen))
+	runtime.SetSpendLimits(fenToMicroUSD(saved.QuestionSpendLimitFen), fenToMicroUSD(saved.MonthSpendLimitFen))
 	// Only the key in the keychain counts; an environment variable does not.
-	if err := runtime.SetModel(key, saved.ModelBaseURL); err != nil {
+	if err := runtime.SetModel(runtimeModel(key, saved)); err != nil {
 		_ = runtime.Close(context.Background())
 		app.closeCloud()
 		return nil, err
@@ -380,6 +380,10 @@ func (a *App) handleLocal(w http.ResponseWriter, r *http.Request) {
 		a.updateSettings(w, r)
 	case r.URL.Path == "/api/local/model-test" && r.Method == http.MethodPost:
 		a.testModel(w, r)
+	case r.URL.Path == "/api/local/model-list" && r.Method == http.MethodPost:
+		a.handleModelList(w, r)
+	case r.URL.Path == "/api/local/spending/questions" && r.Method == http.MethodGet:
+		a.handleQuestionSpending(w, r)
 	case r.URL.Path == "/api/local/open" && r.Method == http.MethodPost:
 		a.openExternal(w, r)
 	case r.URL.Path == "/api/local/resume" && r.Method == http.MethodPost:
@@ -405,7 +409,8 @@ func (a *App) handleLocal(w http.ResponseWriter, r *http.Request) {
 // localPaths are the paths handleLocal serves, so that another method on
 // one of them is told so.
 var localPaths = map[string]bool{
-	"/api/local/settings": true, "/api/local/model-test": true, "/api/local/open": true, "/api/local/resume": true,
+	"/api/local/settings": true, "/api/local/model-test": true, "/api/local/model-list": true, "/api/local/spending/questions": true,
+	"/api/local/open": true, "/api/local/resume": true,
 	"/api/local/update": true, "/api/local/update/check": true, "/api/local/update/download": true, "/api/local/update/cancel": true, "/api/local/update/apply": true,
 	"/api/local/accounts/use": true, "/api/local/accounts/leave": true, "/api/local/accounts/forget": true, "/api/local/accounts/update": true,
 }
@@ -445,12 +450,6 @@ type backgroundView struct {
 	NoticesOff bool `json:"notices_off,omitempty"`
 }
 
-type modelView struct {
-	Configured bool   `json:"configured"`
-	KeyHint    string `json:"key_hint,omitempty"`
-	BaseURL    string `json:"base_url,omitempty"`
-}
-
 func (a *App) view() settingsView {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -474,13 +473,18 @@ type settingsUpdate struct {
 	ModelBaseURL         *string `json:"model_base_url"`
 	UploadAnswers        *bool   `json:"upload_answers"`
 	FirstRunAcknowledged *bool   `json:"first_run_acknowledged"`
+	// The model and, for one not DeepSeek's, its price in fen per million
+	// tokens (zero for the default).
+	Model          *string `json:"model"`
+	ModelInputFen  *int64  `json:"model_input_fen"`
+	ModelOutputFen *int64  `json:"model_output_fen"`
 	// The spending limits in fen; zero is no limit.
-	TaskSpendLimitFen  *int64 `json:"task_spend_limit_fen"`
-	MonthSpendLimitFen *int64 `json:"month_spend_limit_fen"`
-	AutoUpdate         *bool  `json:"auto_update"`
-	Notify             *bool  `json:"notify"`
-	KeepAwake          *bool  `json:"keep_awake"`
-	CloseToTray        *bool  `json:"close_to_tray"`
+	QuestionSpendLimitFen *int64 `json:"question_spend_limit_fen"`
+	MonthSpendLimitFen    *int64 `json:"month_spend_limit_fen"`
+	AutoUpdate            *bool  `json:"auto_update"`
+	Notify                *bool  `json:"notify"`
+	KeepAwake             *bool  `json:"keep_awake"`
+	CloseToTray           *bool  `json:"close_to_tray"`
 }
 
 func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
@@ -499,7 +503,7 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 	if input.APIKey != nil {
 		value := strings.TrimSpace(*input.APIKey)
 		if !validAPIKey(value) {
-			writeError(w, http.StatusBadRequest, "INVALID_API_KEY", "API key 格式不对：应为 8 到 512 个字符，不能有空格")
+			writeError(w, http.StatusBadRequest, "INVALID_API_KEY", apiKeyMessage)
 			return
 		}
 		key = value
@@ -508,12 +512,33 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 		key = ""
 	}
 	if input.ModelBaseURL != nil {
-		value := strings.TrimRight(strings.TrimSpace(*input.ModelBaseURL), "/")
+		value := normalizeBaseURL(*input.ModelBaseURL)
 		if value != "" && !validBaseURL(value) {
-			writeError(w, http.StatusBadRequest, "INVALID_BASE_URL", "接口地址无效：请填 https 地址（本机服务可用 http://127.0.0.1）")
+			writeError(w, http.StatusBadRequest, "INVALID_BASE_URL", baseURLMessage)
 			return
 		}
 		next.ModelBaseURL = value
+	}
+	if input.Model != nil {
+		value := strings.TrimSpace(*input.Model)
+		if !validModelName(value) {
+			writeError(w, http.StatusBadRequest, "INVALID_MODEL", "模型名不对：最多 200 个字符，不能有空格")
+			return
+		}
+		next.Model = value
+	}
+	for _, price := range []struct {
+		value *int64
+		field *int64
+	}{{input.ModelInputFen, &next.ModelInputFen}, {input.ModelOutputFen, &next.ModelOutputFen}} {
+		if price.value == nil {
+			continue
+		}
+		if !validModelPrice(*price.value) {
+			writeError(w, http.StatusBadRequest, "INVALID_MODEL_PRICE", "模型价格无效：请填每百万 token 0 到 10000 元")
+			return
+		}
+		*price.field = *price.value
 	}
 	if input.UploadAnswers != nil {
 		next.UploadAnswersOff = !*input.UploadAnswers
@@ -537,7 +562,7 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 	for _, limit := range []struct {
 		value *int64
 		field *int64
-	}{{input.TaskSpendLimitFen, &next.TaskSpendLimitFen}, {input.MonthSpendLimitFen, &next.MonthSpendLimitFen}} {
+	}{{input.QuestionSpendLimitFen, &next.QuestionSpendLimitFen}, {input.MonthSpendLimitFen, &next.MonthSpendLimitFen}} {
 		if limit.value == nil {
 			continue
 		}
@@ -547,18 +572,18 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		*limit.field = *limit.value
 	}
-	modelChanged := key != a.modelKey || next.ModelBaseURL != a.settings.ModelBaseURL
+	modelChanged := key != a.modelKey || runtimeModel(key, next) != runtimeModel(a.modelKey, a.settings)
 	// Switch the model first: if that fails nothing is saved. If saving then
 	// fails, switch back, so the page never shows a key the service does not use.
 	if modelChanged {
-		if err := a.runtime.SetModel(key, next.ModelBaseURL); err != nil {
+		if err := a.runtime.SetModel(runtimeModel(key, next)); err != nil {
 			writeError(w, http.StatusInternalServerError, "MODEL_SETUP_FAILED", "模型设置未能生效")
 			return
 		}
 	}
 	revert := func() {
 		if modelChanged {
-			_ = a.runtime.SetModel(a.modelKey, a.settings.ModelBaseURL)
+			_ = a.runtime.SetModel(runtimeModel(a.modelKey, a.settings))
 		}
 	}
 	if key != a.modelKey {
@@ -593,7 +618,7 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 func (a *App) viewLocked() settingsView {
 	view := settingsView{
 		Mode: "local", Version: buildinfo.Current(), DataDir: a.dir, SecretStore: a.secrets.Kind(),
-		Model:         modelView{Configured: a.modelKey != "", KeyHint: keyHint(a.modelKey), BaseURL: a.settings.ModelBaseURL},
+		Model:         newModelView(a.modelKey, a.settings),
 		UploadAnswers: !a.settings.UploadAnswersOff, FirstRunAcknowledged: a.settings.FirstRunAcknowledged,
 		Accounts:   a.accountViews(),
 		Spending:   a.spending(a.settings),
@@ -651,6 +676,12 @@ type modelTestResult struct {
 	OK       bool            `json:"ok"`
 	Error    string          `json:"error,omitempty"`
 	Balances []balanceAmount `json:"balances,omitempty"`
+	// Listed says that the test asked for the service's models, the way a
+	// model other than DeepSeek's is tested; Models counts them and Missing
+	// says that the chosen model is not among them.
+	Listed  bool `json:"listed,omitempty"`
+	Models  int  `json:"models,omitempty"`
+	Missing bool `json:"missing,omitempty"`
 }
 
 type balanceAmount struct {
@@ -658,14 +689,30 @@ type balanceAmount struct {
 	Total    string `json:"total"`
 }
 
-// testModel checks the saved key by reading the account balance, which costs
-// nothing.
+// testModel checks the saved key without generating anything: for
+// DeepSeek's models by reading the account balance, for another model by
+// listing the service's models, which should have it.
 func (a *App) testModel(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
-	key, base := a.modelKey, a.settings.ModelBaseURL
+	key, base, model := a.modelKey, a.settings.ModelBaseURL, a.settings.Model
 	a.mu.Unlock()
 	if key == "" {
 		writeJSON(w, http.StatusOK, modelTestResult{Error: "not_configured"})
+		return
+	}
+	if model != "" && !answer.DeepSeekModel(model) {
+		models, err := answer.ListModels(r.Context(), answer.Config{APIKey: key, BaseURL: base, Timeout: 15 * time.Second})
+		if err != nil {
+			writeJSON(w, http.StatusOK, modelTestResult{Error: modelTestError(err), Listed: true})
+			return
+		}
+		out := modelTestResult{OK: true, Listed: true, Models: len(models), Missing: len(models) > 0}
+		for _, listed := range models {
+			if listed == model {
+				out.Missing = false
+			}
+		}
+		writeJSON(w, http.StatusOK, out)
 		return
 	}
 	provider, err := answer.NewDeepSeek(answer.Config{APIKey: key, BaseURL: base, Timeout: 15 * time.Second})

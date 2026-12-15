@@ -385,7 +385,7 @@ function ModelStep() {
           : <div className="warnline"><Icon name="bang" /><span>{modelTestText(test)}</span></div>
       ) : null}
       <p className="fine">
-        还没有 key？<button type="button" className="link" onClick={() => openHelp('key')}>怎么申请 DeepSeek key</button>。每次任务默认最多花 15 元，可以在设置里改。
+        还没有 key？<button type="button" className="link" onClick={() => openHelp('key')}>怎么申请 DeepSeek key</button>。每道题默认最多花 0.5 元，可以在设置里改。
       </p>
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
         <button type="button" className="btn ghost" onClick={finishFirstRun}>先跳过，只做题库里有的</button>

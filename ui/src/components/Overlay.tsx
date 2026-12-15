@@ -53,20 +53,23 @@ export function Flyout() {
       );
     }
     const balance = balanceText(test);
-    const state = testing ? '正在测试' : !test ? '还没测试' : test.ok ? '连接正常' : test.error === 'unsupported' ? '查不了余额' : '连不上';
-    const limit = local.spending.taskLimitFen;
+    const state = testing ? '正在测试' : !test ? '还没测试' : test.ok ? (test.missing ? '没有这个模型' : '连接正常') : test.error === 'unsupported' ? (test.listed ? '没有模型列表' : '查不了余额') : '连不上';
+    const limit = local.spending.questionLimitFen;
     return (
       <div className="fly" ref={box} role="dialog" aria-label="模型" style={place}>
         <div className="fly-h">
-          {testing ? <span className="mk busy" /> : test && !test.ok && test.error !== 'unsupported' ? <span className="mk warn"><Icon name="bang" /></span> : <span className="mk ok"><Icon name="tick" /></span>}
+          {testing ? <span className="mk busy" /> : test && ((!test.ok && test.error !== 'unsupported') || test.missing) ? <span className="mk warn"><Icon name="bang" /></span> : <span className="mk ok"><Icon name="tick" /></span>}
           {providerName(local.model.baseUrl)}<span className="tag" style={{ marginLeft: 'auto' }}>{state}</span>
         </div>
         <p className="fly-p">云端题库里没有答案的关，才用这个 key 请 AI 来做。<button type="button" className="link" onClick={close(() => openHelp('source'))}>答案从哪来</button></p>
         <dl className="fly-kv">
+          <dt>模型</dt><dd className={local.model.model ? 'num path' : undefined}>{local.model.model || '自动'}</dd>
           <dt>API key</dt><dd className="num">{local.model.keyHint}</dd>
-          <dt>余额</dt><dd>{balance ? <><span className="num">{balance.replace(/ 元$/, '')}</span>{balance.endsWith(' 元') ? ' 元' : ''} · <span className="muted">{clockOf(new Date(testAt).toISOString())} 查询</span></> : <span className="muted">—</span>}</dd>
+          {test?.listed ? null : (
+            <><dt>余额</dt><dd>{balance ? <><span className="num">{balance.replace(/ 元$/, '')}</span>{balance.endsWith(' 元') ? ' 元' : ''} · <span className="muted">{clockOf(new Date(testAt).toISOString())} 查询</span></> : <span className="muted">—</span>}</dd></>
+          )}
           <dt>本月花费</dt><dd>{local.spending.monthSpentFen === null ? <span className="muted">读不到</span> : <>约 <span className="num">{yuan(local.spending.monthSpentFen)}</span> 元</>}</dd>
-          <dt>每次任务上限</dt><dd>{limit ? <><span className="num">{yuan(limit)}</span> 元</> : '不限'}</dd>
+          <dt>每题上限</dt><dd>{limit ? <><span className="num">{yuan(limit)}</span> 元</> : '不限'}</dd>
         </dl>
         <div className="fly-foot">
           <button type="button" className="btn sm" disabled={testing} onClick={() => void testModel(false)}>{testing ? <><Spinner />正在测试</> : <><Icon name="refresh" />测试连接</>}</button>

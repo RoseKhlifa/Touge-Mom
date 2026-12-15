@@ -17,6 +17,19 @@ import (
 
 const batchBudgetMicroUSD int64 = 500000 // $0.50 across the whole homework
 
+// studentLimitsBudgetMicroUSD replaces the service's budgets for a run, a
+// homework and a course when the student's own limits govern
+// (Config.StudentLimits): $1000, which no job comes near.
+const studentLimitsBudgetMicroUSD int64 = 1_000_000_000
+
+// homeworkBudget is the most one homework may spend on the model.
+func (s *Service) homeworkBudget() int64 {
+	if s.cfg.StudentLimits {
+		return studentLimitsBudgetMicroUSD
+	}
+	return batchBudgetMicroUSD
+}
+
 type BatchLevel struct {
 	Position      int    `json:"position"`
 	ChallengeID   int64  `json:"challenge_id"`
@@ -66,7 +79,7 @@ func (s *Service) RunHomework(ctx context.Context, client *educoder.Client, req 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
-	budget := batchBudgetMicroUSD
+	budget := s.homeworkBudget()
 	if req.BudgetMicroUSD > 0 && req.BudgetMicroUSD < budget {
 		budget = req.BudgetMicroUSD
 	}

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { Homework, LocalCloudState } from '../../web/src/types';
+import { liText, modelTestText, questionName } from '../../web/src/local';
+import type { Homework, LocalCloudState, ModelTestResult, QuestionSpending } from '../../web/src/types';
 import {
-  balanceText, clockOf, cloudState, dayOf, deadlineAt, homeworkComplete, initial, pastDeadline, providerName, secondsSince, shortName, stopwatch, todayLine,
+  balanceText, clockOf, cloudState, dayOf, deadlineAt, deepSeekAddress, homeworkComplete, initial, pastDeadline, providerName, secondsSince, shortName, stampOf, stopwatch,
+  timeSpan, todayLine, tokens,
 } from './format';
 
 const homework = (fields: Partial<Homework> = {}): Homework => ({ id: 1, name: '示例实验', status: '进行中', ...fields });
@@ -25,6 +27,20 @@ describe('Beijing wall time', () => {
   it('shows clock times in Beijing', () => {
     expect(clockOf('2026-12-14T13:05:00Z')).toBe('21:05');
     expect(clockOf('')).toBe('');
+  });
+
+  it('stamps a call to the second, past midnight as 00', () => {
+    expect(stampOf('2026-12-14T13:05:09Z')).toBe('12月14日 21:05:09');
+    expect(stampOf('2026-12-14T16:00:30Z')).toBe('12月15日 00:00:30');
+    expect(stampOf('')).toBe('');
+  });
+
+  it('spans the calls of a question', () => {
+    expect(timeSpan('2026-12-14T16:10:00Z', '2026-12-14T16:22:00Z', now)).toBe('今天 00:10–00:22');
+    expect(timeSpan('2026-12-14T16:10:00Z', '2026-12-14T16:10:40Z', now)).toBe('今天 00:10');
+    expect(timeSpan('2026-12-14T15:50:00Z', '2026-12-14T16:10:00Z', now)).toBe('昨天 23:50 – 今天 00:10');
+    expect(timeSpan('2026-12-12T03:00:00Z', undefined, now)).toBe('12月12日 11:00');
+    expect(timeSpan(undefined, undefined, now)).toBe('');
   });
 
   it('reads deadlines without an offset as Beijing time', () => {
@@ -60,10 +76,26 @@ describe('model service', () => {
     expect(providerName('not an address')).toBe('自定义接口');
   });
 
+  it('knows the DeepSeek address, where the model may choose itself', () => {
+    expect(deepSeekAddress('')).toBe(true);
+    expect(deepSeekAddress(' https://api.deepseek.com/ ')).toBe(true);
+    expect(deepSeekAddress('https://api.example.org/v1')).toBe(false);
+    expect(deepSeekAddress('https://api.deepseek.com.example.org')).toBe(false);
+  });
+
+  it('says what a test of the service found', () => {
+    const result = (fields: Partial<ModelTestResult>): ModelTestResult => ({ ok: true, error: '', balances: [], listed: false, models: 0, missing: false, ...fields });
+    expect(modelTestText(result({ balances: [{ currency: 'CNY', total: '18.40' }] }))).toBe('连接正常，账户余额 18.40 元');
+    expect(modelTestText(result({ listed: true, models: 6 }))).toBe('连接正常，这个服务有你选的模型');
+    expect(modelTestText(result({ listed: true, models: 6, missing: true }))).toBe('连上了，但这个服务列出的 6 个模型里没有你选的模型：检查模型名');
+    expect(modelTestText(result({ ok: false, error: 'unsupported', listed: true }))).toBe('这个服务没有模型列表，没法验证 key，但不影响使用');
+    expect(modelTestText(result({ ok: false, error: 'unsupported' }))).toBe('这个接口地址不支持查询余额，无法验证 key，但不影响使用');
+  });
+
   it('shows the balance a passed test read', () => {
     expect(balanceText(null)).toBe('');
-    expect(balanceText({ ok: false, error: 'unauthorized', balances: [{ currency: 'CNY', total: '18.40' }] })).toBe('');
-    expect(balanceText({ ok: true, error: '', balances: [{ currency: 'CNY', total: '18.40' }, { currency: 'USD', total: '1.00' }] })).toBe('18.40 元、1.00 USD');
+    expect(balanceText({ ok: false, error: 'unauthorized', balances: [{ currency: 'CNY', total: '18.40' }], listed: false, models: 0, missing: false })).toBe('');
+    expect(balanceText({ ok: true, error: '', balances: [{ currency: 'CNY', total: '18.40' }, { currency: 'USD', total: '1.00' }], listed: false, models: 0, missing: false })).toBe('18.40 元、1.00 USD');
   });
 });
 
@@ -111,5 +143,32 @@ describe('names', () => {
   it('takes the first character for a badge', () => {
     expect(initial(' 示例同学')).toBe('示');
     expect(initial('')).toBe('我');
+  });
+});
+
+describe('spending log', () => {
+  const q = (fields: Partial<QuestionSpending>): QuestionSpending => ({
+    question: '', kind: '', course: '', homeworkId: 0, exerciseId: 0, homework: '', position: 0, title: '', costLi: 0, calls: [], passed: false, capped: false, ...fields,
+  });
+
+  it('writes amounts to the li only when they need it', () => {
+    expect(liText(0)).toBe('0');
+    expect(liText(13)).toBe('0.013');
+    expect(liText(130)).toBe('0.13');
+    expect(liText(1000)).toBe('1');
+    expect(liText(1234)).toBe('1.234');
+  });
+
+  it('counts tokens with thousands marked', () => {
+    expect(tokens(12345)).toBe('12,345');
+    expect(tokens(-1)).toBe('0');
+  });
+
+  it('names a level, an exam paper and a call without its question', () => {
+    expect(questionName(q({ kind: 'level', homework: '栈与队列', position: 3, title: '表达式求值' }))).toEqual({ title: '表达式求值', where: '《栈与队列》第 3 关' });
+    expect(questionName(q({ kind: 'level', homework: '栈与队列', position: 3 }))).toEqual({ title: '第 3 关', where: '《栈与队列》' });
+    expect(questionName(q({ kind: 'level' }))).toEqual({ title: '没记下名字的一关', where: '' });
+    expect(questionName(q({ kind: 'exercise', title: '期中测验' }))).toEqual({ title: '期中测验', where: '考试' });
+    expect(questionName(q({}))).toEqual({ title: '没记下是哪道题', where: '较早版本记的花费' });
   });
 });

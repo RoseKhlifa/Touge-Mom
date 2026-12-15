@@ -44,10 +44,11 @@ type Config struct {
 	// HomeworkParallelism bounds how many homeworks of one course or all-course
 	// job run at once. Zero keeps the sequential order; at most 4.
 	HomeworkParallelism int
-	// CourseBudgetMicroUSD is the most one course or all-course job may spend
-	// on the model; zero is serviceBudgetMicroUSD. The desktop client lifts
-	// it: the student's own limits (internal/spend) govern there.
-	CourseBudgetMicroUSD int64
+	// StudentLimits says that the desktop client's student limits what the
+	// model may cost (internal/spend: per question and per month). The
+	// service's own budgets for a run, a homework and a course then step
+	// aside, so they never stop a question short of the student's limit.
+	StudentLimits bool
 	// Shared is the desktop client's shared answer bank; nil in the hosted
 	// service, whose own bank is the shared bank.
 	Shared Shared `json:"-"`
@@ -166,7 +167,9 @@ func New(store *questionbank.Store, provider Provider, cfg Config) *Service {
 	if cfg.ObjectiveMaxSubmissions <= 0 || cfg.ObjectiveMaxSubmissions > 15 {
 		cfg.ObjectiveMaxSubmissions = 15
 	}
-	if cfg.BudgetMicroUSD <= 0 || cfg.BudgetMicroUSD > 50000 {
+	if cfg.StudentLimits {
+		cfg.BudgetMicroUSD = studentLimitsBudgetMicroUSD
+	} else if cfg.BudgetMicroUSD <= 0 || cfg.BudgetMicroUSD > 50000 {
 		cfg.BudgetMicroUSD = 50000
 	}
 	if cfg.HomeworkParallelism < 1 {
@@ -318,6 +321,7 @@ func (s *Service) Run(ctx context.Context, client *educoder.Client, req Request,
 		return nil, err
 	}
 	req.Game = task.Game.Identifier
+	s.labelLevel(ctx, req, task)
 	_ = s.store.RememberCollectionTarget(ctx, req.Owner, questionbank.CollectionTarget{Course: req.Course, HomeworkID: req.HomeworkID, Game: req.Game, ChallengeID: task.Challenge.ID, Shixun: task.Shixun.Identifier})
 	// A target lock spans all mutating operations; separate accounts and tasks
 	// retain concurrency, while one account cannot overwrite its own editor.
@@ -358,6 +362,22 @@ func (s *Service) Run(ctx context.Context, client *educoder.Client, req Request,
 		return nil, errors.New("unsupported task kind")
 	}
 }
+
+// labelLevel names a level for the student's spending log, before any model
+// call is recorded for it; a log without the name still has the call.
+func (s *Service) labelLevel(ctx context.Context, req Request, task *educoder.Task) {
+	switch task.Kind() {
+	case educoder.TaskKindProgramming, educoder.TaskKindGraphic, educoder.TaskKindChoice:
+	default:
+		return
+	}
+	homework := task.Shixun.Name
+	if req.Homework != nil && strings.TrimSpace(req.Homework.Name) != "" {
+		homework = req.Homework.Name
+	}
+	_ = s.store.LabelQuestion(ctx, questionbank.QuestionLabel{Question: questionbank.LevelQuestion(req.Course, req.HomeworkID, req.Game), Homework: homework, Position: task.Challenge.Position, Title: task.Challenge.Subject})
+}
+
 func runID() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
@@ -564,6 +584,8 @@ func (s *Service) runObjective(ctx context.Context, client *educoder.Client, req
 	if budget <= 0 {
 		budget = s.cfg.BudgetMicroUSD
 	}
+	// The level the model's calls are recorded and limited for.
+	question := questionbank.LevelQuestion(req.Course, req.HomeworkID, req.Game)
 	if req.Mode == solver.ModeSelfTest {
 		return nil, errors.New("objective tasks support generate_only or submit")
 	}
@@ -848,7 +870,7 @@ func (s *Service) runObjective(ctx context.Context, client *educoder.Client, req
 				}
 			}
 			// The desktop client's spending limits; see the programming solver.
-			hold, holdErr := spend.JobFrom(ctx).Reserve(ctx, estimate.CostMicroUSD)
+			hold, holdErr := spend.From(ctx).Reserve(ctx, question, estimate.CostMicroUSD)
 			if holdErr != nil {
 				var limit *spend.LimitError
 				if !errors.As(holdErr, &limit) {
@@ -858,7 +880,7 @@ func (s *Service) runObjective(ctx context.Context, client *educoder.Client, req
 				r.Status, r.ReasonCode = "budget_exhausted", limit.Reason()
 				return r, nil
 			}
-			defer hold.Settle(0, true)
+			defer hold.Release()
 			emit("generating", "正在生成或修复客观题答案")
 			generated, e := s.provider.GenerateObjective(ctx, pr)
 			r.ModelCalls++
@@ -878,9 +900,9 @@ func (s *Service) runObjective(ctx context.Context, client *educoder.Client, req
 			if priceVersion == "" {
 				priceVersion = "provider-reported"
 			}
-			usageErr := s.store.RecordUsage(usageCtx, questionbank.Usage{RunID: r.RunID, Provider: "deepseek", Model: generated.Model, PricingVersion: priceVersion, InputTokens: generated.Usage.PromptTokens, CachedInputTokens: generated.Usage.CacheHitTokens, OutputTokens: generated.Usage.CompletionTokens, ReservedMicroUSD: estimate.CostMicroUSD, CostMicroUSD: generated.CostMicroUSD, Status: status, FinishReason: generated.FinishReason, LatencyMillis: generated.Duration.Milliseconds()})
+			usageErr := s.store.RecordUsage(usageCtx, questionbank.Usage{RunID: r.RunID, Question: question, Provider: "deepseek", Model: generated.Model, PricingVersion: priceVersion, InputTokens: generated.Usage.PromptTokens, CachedInputTokens: generated.Usage.CacheHitTokens, OutputTokens: generated.Usage.CompletionTokens, ReservedMicroUSD: estimate.CostMicroUSD, CostMicroUSD: generated.CostMicroUSD, Status: status, FinishReason: generated.FinishReason, LatencyMillis: generated.Duration.Milliseconds()})
 			usageCancel()
-			hold.Settle(generated.CostMicroUSD, generated.CostKnown)
+			hold.Release()
 			if usageErr != nil {
 				r.Status = "usage_persistence_failed"
 				return r, errors.Join(e, usageErr)

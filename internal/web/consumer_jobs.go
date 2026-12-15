@@ -162,8 +162,10 @@ var consumerReasonCodes = map[string]string{
 	"task_identity_mismatch": "unsupported",
 
 	// The desktop client's student set these limits; a higher limit, or the
-	// next month, lets the rest run.
-	"spend_limit_task": "spend_limit_task", "spend_limit_month": "spend_limit_month",
+	// next month, lets the rest run. Jobs of versions before 0.1.219 stopped
+	// at a limit for the whole job (spend_limit_task).
+	"spend_limit_question": "spend_limit_question", "spend_limit_month": "spend_limit_month",
+	"spend_limit_task": "spend_limit_task",
 
 	"budget_exhausted": "quota_reached", "budget_unavailable": "quota_reached",
 	"course_limit": "quota_reached", "homework_limit": "quota_reached",

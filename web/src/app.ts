@@ -7,7 +7,7 @@ import { renderUserGuidelines } from './guidelines.js';
 import { CourseDetailsCache, type CourseCacheEvent } from './course-cache.js';
 import { courseRecordIsHistorical, courseTerminalVersion, historicalCourseRecordIds, summarizeCourseWork, type CourseWorkEvidence } from './course-status.js';
 import { renderTickets, renderTicketDetail, type TicketState } from './tickets.js';
-import { isLocalHost, limitValue, parseYuan, renderFirstRun, renderKeyMissingNote, renderLocalSettings, renderUpdateNote, type LocalSettingsUi, type UpdateNoteUi } from './local.js';
+import { isLocalHost, limitValue, parseYuan, renderFirstRun, renderKeyMissingNote, renderLocalSettings, renderUpdateNote, yuan, type LocalSettingsUi, type UpdateNoteUi } from './local.js';
 import type { AdminJob, AdminJobAction, AnswerJob, Course, Exercise, Homework, LocalSettings, LocalSettingsUpdate, LocalUpdate, User, QuestionBankSummary, DailyServiceSummary, SupportTicketDetail, TicketCategory, TicketStatus } from './types.js';
 
 const root = document.querySelector<HTMLDivElement>('#app');
@@ -35,7 +35,7 @@ let localSettings: LocalSettings | null = null;
 // the login form; until it says how that went, the form waits.
 let resuming = localCandidate;
 const resumeUnreachable = '暂时连不上头歌，没能恢复上次的登录。';
-const localUi: LocalSettingsUi = { saving: false, testing: false, test: null, error: '', limitError: '', restarting: false };
+const localUi: LocalSettingsUi = { saving: false, testing: false, test: null, error: '', limitError: '', restarting: false, models: [], serviceError: '' };
 const updateUi: UpdateNoteUi = { restarting: false, later: '', resultSeen: false };
 let updateTimer: ReturnType<typeof setTimeout> | undefined;
 interface TicketScreen extends TicketState { revision: number; detailRevision: number; detailError: string; detailLoading: boolean }
@@ -2108,7 +2108,13 @@ function bindEvents(): void {
         void saveLocal({ api_key: value }); break;
       }
       case 'local-clear-key': void saveLocal({ clear_api_key: true }); break;
-      case 'local-save-base-url': void saveLocal({ model_base_url: document.querySelector<HTMLInputElement>('#local-base-url')?.value.trim() ?? '' }); break;
+      case 'local-list-models': void listLocalModels(); break;
+      case 'local-save-model': {
+        const field = (selector: string): string => document.querySelector<HTMLInputElement>(selector)?.value.trim() ?? '';
+        const input = parseYuan(field('#local-model-input')), output = parseYuan(field('#local-model-output'));
+        if (input === null || output === null) { localUi.serviceError = '价格请填每百万 token 0 到 10000 元，最多两位小数；空着按默认算'; render(); break; }
+        void saveLocal({ model_base_url: field('#local-base-url'), model: field('#local-model'), model_input_fen: input, model_output_fen: output }); break;
+      }
       case 'local-upload': if (button instanceof HTMLInputElement) void saveLocal({ upload_answers: button.checked }); break;
       case 'local-auto-update': if (button instanceof HTMLInputElement) void saveLocal({ auto_update: button.checked }); break;
       case 'update-check': void checkUpdate(); break;
@@ -2117,10 +2123,10 @@ function bindEvents(): void {
       case 'update-later': updateUi.later = localSettings?.update?.version ?? ''; render(); break;
       case 'update-result-seen': updateUi.resultSeen = true; render(); break;
       case 'local-save-limits': {
-        const task = parseYuan(document.querySelector<HTMLInputElement>('#local-task-limit')?.value ?? '');
+        const question = parseYuan(document.querySelector<HTMLInputElement>('#local-question-limit')?.value ?? '');
         const month = parseYuan(document.querySelector<HTMLInputElement>('#local-month-limit')?.value ?? '');
-        if (task === null || month === null) { localUi.limitError = '请填 0 到 10000 之间的金额（元），最多两位小数；空着表示不限'; render(); break; }
-        void saveLocal({ task_spend_limit_fen: task, month_spend_limit_fen: month }); break;
+        if (question === null || month === null) { localUi.limitError = '请填 0 到 10000 之间的金额（元），最多两位小数；空着表示不限'; render(); break; }
+        void saveLocal({ question_spend_limit_fen: question, month_spend_limit_fen: month }); break;
       }
       case 'resume-login': void restore(); break;
       case 'local-test-model': void testLocalModel(); break;
@@ -2176,25 +2182,32 @@ async function loadLocal(): Promise<void> {
 }
 async function saveLocal(update: LocalSettingsUpdate): Promise<void> {
   if (localUi.saving) return;
-  localUi.saving = true; localUi.error = ''; localUi.limitError = '';
-  const limits = update.task_spend_limit_fen !== undefined || update.month_spend_limit_fen !== undefined;
-  if (update.api_key !== undefined || update.clear_api_key || update.model_base_url !== undefined) localUi.test = null;
+  localUi.saving = true; localUi.error = ''; localUi.limitError = ''; localUi.serviceError = '';
+  const limits = update.question_spend_limit_fen !== undefined || update.month_spend_limit_fen !== undefined;
+  const service = update.model_base_url !== undefined || update.model !== undefined;
+  if (update.api_key !== undefined || update.clear_api_key || service) localUi.test = null;
   render();
   try {
     localSettings = await api.updateLocalSettings(update);
+    const field = (selector: string): HTMLInputElement | null => document.querySelector<HTMLInputElement>(selector);
     // A saved key never stays in the page: empty the field before the next paint.
-    const key = document.querySelector<HTMLInputElement>('#local-api-key');
+    const key = field('#local-api-key');
     if (update.api_key !== undefined && key) key.value = '';
-    const base = document.querySelector<HTMLInputElement>('#local-base-url');
-    if (update.model_base_url !== undefined && base) base.value = localSettings.model.baseUrl;
-    // The limits show as saved, the way the next visit shows them.
-    const task = document.querySelector<HTMLInputElement>('#local-task-limit');
-    const month = document.querySelector<HTMLInputElement>('#local-month-limit');
-    if (limits && task) task.value = limitValue(localSettings.spending.taskLimitFen);
+    // The service and the limits show as saved, the way the next visit shows them.
+    const model = localSettings.model;
+    if (service) {
+      for (const [selector, value] of [['#local-base-url', model.baseUrl], ['#local-model', model.model],
+        ['#local-model-input', model.priced ? yuan(model.inputFen) : ''], ['#local-model-output', model.priced ? yuan(model.outputFen) : '']] as const) {
+        const input = field(selector);
+        if (input) input.value = value;
+      }
+    }
+    const question = field('#local-question-limit'), month = field('#local-month-limit');
+    if (limits && question) question.value = limitValue(localSettings.spending.questionLimitFen);
     if (limits && month) month.value = limitValue(localSettings.spending.monthLimitFen);
   } catch (error) {
     const message = error instanceof ApiRequestError ? error.message : '保存失败，请稍后重试';
-    if (limits) localUi.limitError = message; else localUi.error = message;
+    if (limits) localUi.limitError = message; else if (service) localUi.serviceError = message; else localUi.error = message;
   } finally {
     localUi.saving = false; render();
   }
@@ -2247,20 +2260,40 @@ async function testLocalModel(): Promise<void> {
   if (localUi.testing) return;
   localUi.testing = true; localUi.test = null; localUi.error = ''; render();
   try { localUi.test = await api.testLocalModel(); }
-  catch { localUi.test = { ok: false, error: 'network', balances: [] }; }
+  catch { localUi.test = { ok: false, error: 'network', balances: [], listed: false, models: 0, missing: false }; }
   finally { localUi.testing = false; render(); }
 }
-interface LocalDraft { key: string; base: string | null; task: string | null; month: string | null }
+// The models of the service at the address typed, asked with the key typed
+// or, for the saved address, the saved key.
+async function listLocalModels(): Promise<void> {
+  if (localUi.saving) return;
+  const field = (selector: string): HTMLInputElement | null => document.querySelector<HTMLInputElement>(selector);
+  localUi.saving = true; localUi.serviceError = ''; render();
+  try {
+    const list = await api.listLocalModels(field('#local-base-url')?.value.trim() ?? '', field('#local-api-key')?.value.trim() ?? '');
+    localUi.models = list.models;
+    const base = field('#local-base-url');
+    if (base) base.value = list.baseUrl;
+    if (!list.models.length) localUi.serviceError = '这个服务没有列出模型，可以直接填模型名';
+  } catch (error) {
+    localUi.models = [];
+    localUi.serviceError = error instanceof ApiRequestError ? error.message : '没能获取模型，请稍后重试';
+  } finally {
+    localUi.saving = false; render();
+  }
+}
+const localDraftFields = ['#local-base-url', '#local-model', '#local-model-input', '#local-model-output', '#local-question-limit', '#local-month-limit'] as const;
+interface LocalDraft { key: string; fields: (string | null)[] }
 function captureLocalDraft(): LocalDraft {
   const value = (selector: string): string | null => document.querySelector<HTMLInputElement>(selector)?.value ?? null;
-  return { key: value('#local-api-key') ?? '', base: value('#local-base-url'), task: value('#local-task-limit'), month: value('#local-month-limit') };
+  return { key: value('#local-api-key') ?? '', fields: localDraftFields.map(value) };
 }
 function restoreLocalDraft(draft: LocalDraft | null): void {
   if (!draft) return;
   const key = document.querySelector<HTMLInputElement>('#local-api-key');
   if (key) key.value = draft.key;
-  for (const [selector, value] of [['#local-base-url', draft.base], ['#local-task-limit', draft.task], ['#local-month-limit', draft.month]] as const) {
-    const input = document.querySelector<HTMLInputElement>(selector);
-    if (input && value !== null) input.value = value;
-  }
+  localDraftFields.forEach((selector, index) => {
+    const input = document.querySelector<HTMLInputElement>(selector), value = draft.fields[index];
+    if (input && value !== null && value !== undefined) input.value = value;
+  });
 }

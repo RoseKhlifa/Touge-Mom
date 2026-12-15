@@ -559,6 +559,7 @@ func (d *DeepSeek) EstimateObjective(req ObjectiveRequest) (Estimate, error) {
 	if err != nil {
 		return Estimate{}, err
 	}
+	w = d.adapt(w)
 	p, ok := d.prices[w.Model]
 	if !ok || !validPricing(p) {
 		return Estimate{}, &Error{Kind: "price_unavailable"}
@@ -584,6 +585,7 @@ func (d *DeepSeek) GenerateObjective(ctx context.Context, req ObjectiveRequest) 
 	if err != nil {
 		return ObjectiveResult{Duration: time.Since(started)}, err
 	}
+	w = d.adapt(w)
 	body, err := json.Marshal(w)
 	if err != nil {
 		return ObjectiveResult{Duration: time.Since(started)}, &Error{Kind: "request_encode_failed"}
@@ -594,7 +596,7 @@ func (d *DeepSeek) GenerateObjective(ctx context.Context, req ObjectiveRequest) 
 		callCtx, cancel = context.WithTimeout(ctx, d.timeout)
 		defer cancel()
 	}
-	httpReq, err := http.NewRequestWithContext(callCtx, http.MethodPost, d.baseURL+"/chat/completions", bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(callCtx, http.MethodPost, d.endpoint("chat/completions"), bytes.NewReader(body))
 	if err != nil {
 		return ObjectiveResult{Duration: time.Since(started)}, &Error{Kind: "request_build_failed"}
 	}

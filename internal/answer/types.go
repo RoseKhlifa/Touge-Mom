@@ -136,11 +136,19 @@ type Provider interface {
 }
 
 type Config struct {
-	APIKey     string
+	APIKey string
+	// BaseURL is where the service's endpoints are (chat/completions,
+	// models), used as given; empty is DeepSeek's.
 	BaseURL    string
 	HTTPClient *http.Client
 	Timeout    time.Duration
 	Prices     map[string]Pricing
+	// Model, when set, is the model every call asks for, in place of the
+	// DeepSeek models the profiles name. Prices must have it. A model that is
+	// not one of DeepSeek's (DefaultPrices) gets the OpenAI-compatible
+	// request most services take: without DeepSeek's thinking options, its
+	// output window holding the answer alone (MaxOutputTokens).
+	Model string
 	// ImageTokenReserve is the conservative input-token reservation per image.
 	// Zero selects 8192. Charged usage always comes from the provider response.
 	ImageTokenReserve int64

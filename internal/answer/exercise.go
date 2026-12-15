@@ -219,6 +219,7 @@ func (d *DeepSeek) EstimateExercise(req ExerciseRequest) (Estimate, error) {
 	if err != nil {
 		return Estimate{}, err
 	}
+	w = d.adapt(w)
 	p, ok := d.prices[w.Model]
 	if !ok || !validPricing(p) {
 		return Estimate{}, &Error{Kind: "price_unavailable"}
@@ -247,6 +248,7 @@ func (d *DeepSeek) GenerateExercise(ctx context.Context, req ExerciseRequest) (E
 	if err != nil {
 		return r, err
 	}
+	w = d.adapt(w)
 	body, err := json.Marshal(w)
 	if err != nil {
 		return r, &Error{Kind: "request_encode_failed"}
@@ -257,7 +259,7 @@ func (d *DeepSeek) GenerateExercise(ctx context.Context, req ExerciseRequest) (E
 		callCtx, cancel = context.WithTimeout(ctx, d.timeout)
 		defer cancel()
 	}
-	h, err := http.NewRequestWithContext(callCtx, http.MethodPost, d.baseURL+"/chat/completions", bytes.NewReader(body))
+	h, err := http.NewRequestWithContext(callCtx, http.MethodPost, d.endpoint("chat/completions"), bytes.NewReader(body))
 	if err != nil {
 		return r, &Error{Kind: "request_build_failed"}
 	}

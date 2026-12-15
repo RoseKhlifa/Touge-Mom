@@ -189,8 +189,10 @@ func (s *Service) RunCourses(ctx context.Context, client *educoder.Client, req R
 	}
 	live = newCourseProgress(plan)
 	budget := serviceBudgetMicroUSD
-	if s.cfg.CourseBudgetMicroUSD > 0 {
-		budget = s.cfg.CourseBudgetMicroUSD
+	if s.cfg.StudentLimits {
+		// Room for every homework running at once (HomeworkParallelism, at
+		// most 4) to hold a whole homework's budget, so none waits for it.
+		budget = 8 * studentLimitsBudgetMicroUSD
 	}
 	if req.BudgetMicroUSD > 0 && req.BudgetMicroUSD < budget {
 		budget = req.BudgetMicroUSD
@@ -351,7 +353,7 @@ func (s *Service) RunCourses(ctx context.Context, client *educoder.Client, req R
 				break
 			}
 			spent := out.CostMicroUSD + out.ReservedMicroUSD
-			full := min(budget-spent, batchBudgetMicroUSD)
+			full := min(budget-spent, s.homeworkBudget())
 			if full <= 0 || ctx.Err() != nil {
 				break
 			}

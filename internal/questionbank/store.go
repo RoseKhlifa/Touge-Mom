@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"educoder-cli/internal/problem"
 	_ "modernc.org/sqlite"
@@ -130,6 +131,11 @@ func Open(path string) (*Store, error) {
 		tx.Rollback()
 		db.Close()
 		return nil, fmt.Errorf("migrate external source inventory: %w", err)
+	}
+	if err = migrateQuestionSpend(tx); err != nil {
+		tx.Rollback()
+		db.Close()
+		return nil, fmt.Errorf("migrate question spending: %w", err)
 	}
 	if _, err = tx.Exec(objectiveLegacyAliasSchema); err != nil {
 		tx.Rollback()
@@ -668,13 +674,16 @@ func (s *Store) RecordUsage(ctx context.Context, u Usage) error {
 	if _, err := s.GetRun(ctx, u.RunID); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, "INSERT INTO usage_ledger(run_id,solution_id,provider,model,pricing_version,input_tokens,cached_input_tokens,output_tokens,reserved_micro_usd,cost_micro_usd,status,finish_reason,latency_millis,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", u.RunID, nullInt(u.CandidateID), u.Provider, u.Model, u.PricingVersion, u.InputTokens, u.CachedInputTokens, u.OutputTokens, u.ReservedMicroUSD, u.CostMicroUSD, u.Status, u.FinishReason, u.LatencyMillis, now())
+	if len(u.Question) > 512 || !utf8.ValidString(u.Question) {
+		return errors.New("invalid usage question")
+	}
+	_, err := s.db.ExecContext(ctx, "INSERT INTO usage_ledger(run_id,solution_id,provider,model,pricing_version,input_tokens,cached_input_tokens,output_tokens,reserved_micro_usd,cost_micro_usd,status,finish_reason,latency_millis,created_at,question) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", u.RunID, nullInt(u.CandidateID), u.Provider, u.Model, u.PricingVersion, u.InputTokens, u.CachedInputTokens, u.OutputTokens, u.ReservedMicroUSD, u.CostMicroUSD, u.Status, u.FinishReason, u.LatencyMillis, now(), u.Question)
 	return err
 }
 
 // UsageForRun returns bounded billing evidence for service tests and admin views.
 func (s *Store) UsageForRun(ctx context.Context, runID string) ([]Usage, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,run_id,solution_id,provider,model,pricing_version,input_tokens,cached_input_tokens,output_tokens,reserved_micro_usd,cost_micro_usd,status,finish_reason,latency_millis,created_at FROM usage_ledger WHERE run_id=? ORDER BY id`, runID)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,run_id,solution_id,provider,model,pricing_version,input_tokens,cached_input_tokens,output_tokens,reserved_micro_usd,cost_micro_usd,status,finish_reason,latency_millis,created_at,question FROM usage_ledger WHERE run_id=? ORDER BY id`, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -684,7 +693,7 @@ func (s *Store) UsageForRun(ctx context.Context, runID string) ([]Usage, error) 
 		var u Usage
 		var solution sql.NullInt64
 		var stamp string
-		if err := rows.Scan(&u.ID, &u.RunID, &solution, &u.Provider, &u.Model, &u.PricingVersion, &u.InputTokens, &u.CachedInputTokens, &u.OutputTokens, &u.ReservedMicroUSD, &u.CostMicroUSD, &u.Status, &u.FinishReason, &u.LatencyMillis, &stamp); err != nil {
+		if err := rows.Scan(&u.ID, &u.RunID, &solution, &u.Provider, &u.Model, &u.PricingVersion, &u.InputTokens, &u.CachedInputTokens, &u.OutputTokens, &u.ReservedMicroUSD, &u.CostMicroUSD, &u.Status, &u.FinishReason, &u.LatencyMillis, &stamp, &u.Question); err != nil {
 			return nil, err
 		}
 		if solution.Valid {

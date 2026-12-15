@@ -76,8 +76,8 @@ type Config struct {
 	// resumeStoppedJobs). The desktop client sets it.
 	ResumeStoppedJobs bool
 	// SpendLimits keeps model spending within the limits the desktop client's
-	// student sets (JobRuntime.SetSpendLimits): every job carries a wallet,
-	// and the course jobs' built-in ceiling steps aside.
+	// student sets (JobRuntime.SetSpendLimits): every job carries the wallet,
+	// and the task service's own budgets step aside.
 	SpendLimits bool
 	// JobFinished, when set, learns each answer job that ended in a way the
 	// student should hear about (NoticeFor), on a goroutine of its own. The

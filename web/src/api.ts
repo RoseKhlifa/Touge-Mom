@@ -9,7 +9,7 @@ import type {
   Homework,
   JobList,
   JobRequest,
-  AccountChange, LocalAccount, LocalBackground, LocalSettings, LocalSettingsUpdate, LocalUpdate, LocalUpdateState, ModelTestResult, ResumeStatus, SignInChoice,
+  AccountChange, LocalAccount, LocalBackground, LocalModel, LocalSettings, LocalSettingsUpdate, LocalUpdate, LocalUpdateState, ModelList, ModelTestResult, QuestionSpending, ResumeStatus, SignInChoice, SpendingCall,
   QuestionBankSummary,
   SupportTicket, SupportTicketDetail, TicketCategory, TicketStatus, TicketList, TicketListOptions, TicketCreateRequest, TicketReplyRequest,
   User,
@@ -54,14 +54,23 @@ function normalizeLocalSettings(value: unknown): LocalSettings {
   return {
     version: text(root.version), dataDir: text(root.data_dir),
     secretStore: root.secret_store === 'memory' ? 'memory' : 'keychain',
-    model: { configured: model.configured === true, keyHint: text(model.key_hint), baseUrl: text(model.base_url) },
+    model: normalizeLocalModel(model),
     uploadAnswers: root.upload_answers !== false, firstRunAcknowledged: root.first_run_acknowledged === true,
     accounts: Array.isArray(root.accounts) ? root.accounts.map(normalizeLocalAccount).filter(account => account.id) : [],
     cloud: { enabled: root.cloud != null, reachable: cloud.reachable !== false, tooOld: cloud.too_old === true, minimumVersion: text(cloud.minimum_version), pending: count(cloud.pending) ?? 0, sent: count(cloud.sent) ?? 0 },
-    spending: { taskLimitFen: count(spending.task_limit_fen) ?? 0, monthLimitFen: count(spending.month_limit_fen) ?? 0, monthSpentFen: count(spending.month_spent_fen) ?? null },
+    spending: { questionLimitFen: count(spending.question_limit_fen) ?? 0, monthLimitFen: count(spending.month_limit_fen) ?? 0, monthSpentFen: count(spending.month_spent_fen) ?? null },
     autoUpdate: root.auto_update === true,
     update: root.update == null ? null : normalizeLocalUpdate(root.update),
     background: root.background == null ? null : normalizeLocalBackground(root.background),
+  };
+}
+
+function normalizeLocalModel(model: Raw): LocalModel {
+  const priced = model.priced === true;
+  return {
+    configured: model.configured === true, keyHint: text(model.key_hint), baseUrl: text(model.base_url), model: text(model.model),
+    priced, inputFen: priced ? count(model.input_fen) ?? 0 : 0, outputFen: priced ? count(model.output_fen) ?? 0 : 0,
+    knownModels: Array.isArray(model.known_models) ? model.known_models.filter((name): name is string => typeof name === 'string' && name !== '') : [],
   };
 }
 
@@ -103,7 +112,31 @@ export function normalizeLocalUpdate(value: unknown): LocalUpdate {
 function normalizeModelTest(value: unknown): ModelTestResult {
   const root = asRecord(value);
   const balances = Array.isArray(root.balances) ? root.balances.map(item => { const row = asRecord(item); return { currency: text(row.currency), total: text(row.total) }; }) : [];
-  return { ok: root.ok === true, error: text(root.error), balances };
+  return { ok: root.ok === true, error: text(root.error), balances, listed: root.listed === true, models: count(root.models) ?? 0, missing: root.missing === true };
+}
+
+function normalizeModelList(value: unknown): ModelList {
+  const root = asRecord(value);
+  const models = Array.isArray(root.models) ? root.models.filter((name): name is string => typeof name === 'string' && name !== '') : [];
+  return { baseUrl: text(root.base_url), models };
+}
+
+function normalizeSpendingCall(value: unknown): SpendingCall {
+  const root = asRecord(value);
+  return {
+    at: text(root.at), model: text(root.model), inputTokens: count(root.input_tokens) ?? 0, cachedInputTokens: count(root.cached_input_tokens) ?? 0,
+    outputTokens: count(root.output_tokens) ?? 0, costLi: count(root.cost_li) ?? 0, known: root.known === true, latencyMs: count(root.latency_ms) ?? 0,
+  };
+}
+
+function normalizeQuestionSpending(value: unknown): QuestionSpending {
+  const root = asRecord(value);
+  const kind = root.kind === 'level' || root.kind === 'exercise' ? root.kind : '';
+  return {
+    question: text(root.question), kind, course: text(root.course), homeworkId: count(root.homework_id) ?? 0, exerciseId: count(root.exercise_id) ?? 0,
+    homework: text(root.homework), position: count(root.position) ?? 0, title: text(root.title), costLi: count(root.cost_li) ?? 0,
+    calls: Array.isArray(root.calls) ? root.calls.map(normalizeSpendingCall) : [], passed: root.passed === true, capped: root.capped === true,
+  };
 }
 
 function number(value: unknown): number | undefined {
@@ -419,6 +452,13 @@ export interface EducoderApi {
   localSettings(): Promise<LocalSettings>;
   updateLocalSettings(update: LocalSettingsUpdate): Promise<LocalSettings>;
   testLocalModel(): Promise<ModelTestResult>;
+  /**
+   * Desktop client only: the models a service offers, asked with the key
+   * given or, for the saved address, the saved key.
+   */
+  listLocalModels(baseUrl: string, apiKey: string): Promise<ModelList>;
+  /** Desktop client only: what the model cost, by question, the questions last worked on first. */
+  localSpending(limit?: number): Promise<QuestionSpending[]>;
   openExternal(url: string): Promise<void>;
   /** Desktop client only: the automatic sign-in of the last account used. */
   resumeLogin(): Promise<ResumeStatus>;
@@ -593,6 +633,15 @@ export class BrowserApi implements EducoderApi {
 
   async testLocalModel(): Promise<ModelTestResult> {
     return normalizeModelTest(await this.request<unknown>('/api/local/model-test', { method: 'POST', body: '{}' }));
+  }
+
+  async listLocalModels(baseUrl: string, apiKey: string): Promise<ModelList> {
+    return normalizeModelList(await this.request<unknown>('/api/local/model-list', { method: 'POST', body: JSON.stringify({ base_url: baseUrl, api_key: apiKey }) }));
+  }
+
+  async localSpending(limit = 100): Promise<QuestionSpending[]> {
+    const root = asRecord(await this.request<unknown>(`/api/local/spending/questions?limit=${encodeURIComponent(String(limit))}`));
+    return Array.isArray(root.questions) ? root.questions.map(normalizeQuestionSpending) : [];
   }
 
   async openExternal(url: string): Promise<void> {

@@ -187,10 +187,10 @@ func TestSettingsRejectBadInput(t *testing.T) {
 			t.Errorf("%s: status=%d body=%s", name, r.Status, r.Body)
 		}
 	}
-	for _, base := range []string{"https://api.deepseek.com", "http://127.0.0.1:8000/v1", "http://localhost:11434"} {
+	for base, want := range map[string]string{"https://api.deepseek.com": "https://api.deepseek.com", "http://127.0.0.1:8000/v1": "http://127.0.0.1:8000/v1", "http://localhost:11434": "http://localhost:11434/v1"} {
 		r := settingsOf(t, call(t, app, http.MethodPost, "/api/local/settings", `{"model_base_url":"`+base+`/"}`, nil))
-		if r.Model.BaseURL != base {
-			t.Errorf("base=%q want %q", r.Model.BaseURL, base)
+		if r.Model.BaseURL != want {
+			t.Errorf("base=%q want %q", r.Model.BaseURL, want)
 		}
 	}
 }
@@ -231,7 +231,7 @@ func TestWindowRefusesOtherOrigins(t *testing.T) {
 func TestModelTestReadsTheBalance(t *testing.T) {
 	status, body := http.StatusOK, `{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"9.50","granted_balance":"0.00","topped_up_balance":"9.50"}]}`
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/user/balance" || r.Header.Get("Authorization") != "Bearer sk-test-0123456789" {
+		if r.URL.Path != "/v1/user/balance" || r.Header.Get("Authorization") != "Bearer sk-test-0123456789" {
 			http.Error(w, "unexpected", http.StatusBadRequest)
 			return
 		}

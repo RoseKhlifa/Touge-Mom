@@ -32,7 +32,7 @@ func (d *DeepSeek) ReadBalance(ctx context.Context) (Balance, error) {
 		callCtx, cancel = context.WithTimeout(ctx, d.timeout)
 		defer cancel()
 	}
-	req, err := http.NewRequestWithContext(callCtx, http.MethodGet, d.baseURL+"/user/balance", nil)
+	req, err := http.NewRequestWithContext(callCtx, http.MethodGet, d.endpoint("user/balance"), nil)
 	if err != nil {
 		return Balance{}, &Error{Kind: "request_build_failed"}
 	}

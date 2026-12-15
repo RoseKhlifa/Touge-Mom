@@ -2,52 +2,81 @@ package solver
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"testing"
 	"time"
 
 	"educoder-cli/internal/answer"
+	"educoder-cli/internal/questionbank"
 	"educoder-cli/internal/spend"
 )
 
+// storeLedger totals what a fake store's ledger recorded, as the question
+// bank does: per question, and since a time (all of it, plus earlier).
+type storeLedger struct {
+	store   *fakeStore
+	earlier int64
+}
+
+func (l storeLedger) SpendSince(context.Context, time.Time) (int64, error) {
+	total := l.earlier
+	for _, u := range l.store.usages {
+		total += u.CostMicroUSD
+	}
+	return total, nil
+}
+
+func (l storeLedger) QuestionSpend(_ context.Context, question string) (int64, error) {
+	var total int64
+	for _, u := range l.store.usages {
+		if u.Question == question {
+			total += u.CostMicroUSD
+		}
+	}
+	return total, nil
+}
+
 // The student's spending limits stop a programming level before a call is
-// sent, name the limit, and count what the calls they allowed cost.
+// sent and name the limit: the level's own once what its calls cost reaches
+// it, the month's before a call that could pass it. Every call is recorded
+// for the level.
 func TestSpendingLimitsStopProgrammingCallsBeforeTheyAreSent(t *testing.T) {
 	ctx := context.Background()
-	month := func(recorded, task, limit int64) *spend.Month {
-		m := spend.NewMonth(func(context.Context, time.Time) (int64, error) { return recorded, nil })
-		m.SetLimits(task, limit)
-		return m
-	}
 	bad := func(_ context.Context, _ answer.Request, n int) (answer.Result, error) {
 		return solved(fmt.Sprintf("bad-%d", n), 8), nil
 	}
 	req := recoveryRequest()
 	req.MaxModelCalls, req.MaxEvaluations, req.BudgetMicroUSD = 3, 3, 1000
+	level := questionbank.LevelQuestion(req.Course, req.HomeworkID, req.Game)
 
-	// The task allows 15: the first call (10 expected, 8 spent) goes, the
-	// repair (8 + 10) does not.
+	// The level may cost 15: the first call (8) leaves it under, so the
+	// repair goes although its estimate (10) would pass the limit; then the
+	// level has cost 16 and gets no third call.
 	store := &fakeStore{}
 	p := &scriptedProvider{estimateCost: 10, generate: bad}
-	job := month(0, 15, 0).Start()
-	r, err := New(store, p, Config{}).Run(spend.WithJob(ctx, job), &fakeAdapter{snap: testSnapshot()}, req)
-	if err != nil || r.Status != "budget_exhausted" || r.ReasonCode != "spend_limit_task" || r.ModelCalls != 1 || len(p.requests) != 1 || len(store.usages) != 1 || r.CostMicroUSD != 8 {
-		t.Fatalf("task: result=%+v requests=%d usage=%d err=%v", r, len(p.requests), len(store.usages), err)
+	wallet := spend.New(storeLedger{store: store})
+	wallet.SetLimits(15, 0)
+	r, err := New(store, p, Config{}).Run(spend.With(ctx, wallet), &fakeAdapter{snap: testSnapshot()}, req)
+	if err != nil || r.Status != "budget_exhausted" || r.ReasonCode != "spend_limit_question" || r.ModelCalls != 2 || len(p.requests) != 2 || len(store.usages) != 2 || r.CostMicroUSD != 16 {
+		t.Fatalf("question: result=%+v requests=%d usage=%d err=%v", r, len(p.requests), len(store.usages), err)
 	}
-	if hold, err := job.Reserve(ctx, 7); err != nil {
-		t.Fatalf("the call's reservation was kept: %v", err)
-	} else {
-		hold.Settle(0, true)
+	for _, u := range store.usages {
+		if u.Question != level {
+			t.Fatalf("call recorded for %q, want %q", u.Question, level)
+		}
 	}
-	var limit *spend.LimitError
-	if _, err := job.Reserve(ctx, 8); !errors.As(err, &limit) {
-		t.Fatalf("the call's cost was not counted: %v", err)
+	// What the level cost stays with it: another run of it sends nothing.
+	p = &scriptedProvider{estimateCost: 10, generate: bad}
+	r, err = New(store, p, Config{}).Run(spend.With(ctx, wallet), &fakeAdapter{snap: testSnapshot()}, req)
+	if err != nil || r.ReasonCode != "spend_limit_question" || len(p.requests) != 0 {
+		t.Fatalf("second run: result=%+v requests=%d err=%v", r, len(p.requests), err)
 	}
 
 	// The month: earlier runs recorded 95 of 100; nothing is sent.
 	store, p = &fakeStore{}, &scriptedProvider{estimateCost: 10, generate: bad}
-	r, err = New(store, p, Config{}).Run(spend.WithJob(ctx, month(95, 0, 100).Start()), &fakeAdapter{snap: testSnapshot()}, req)
+	wallet = spend.New(storeLedger{store: store, earlier: 95})
+	wallet.SetLimits(0, 100)
+	r, err = New(store, p, Config{}).Run(spend.With(ctx, wallet), &fakeAdapter{snap: testSnapshot()}, req)
 	if err != nil || r.Status != "budget_exhausted" || r.ReasonCode != "spend_limit_month" || r.ModelCalls != 0 || len(p.requests) != 0 || len(store.usages) != 0 {
 		t.Fatalf("month: result=%+v requests=%d err=%v", r, len(p.requests), err)
 	}
@@ -57,5 +86,10 @@ func TestSpendingLimitsStopProgrammingCallsBeforeTheyAreSent(t *testing.T) {
 	r, err = New(store, p, Config{}).Run(ctx, &fakeAdapter{snap: testSnapshot()}, req)
 	if err != nil || r.ReasonCode != "" || r.ModelCalls != 3 {
 		t.Fatalf("no wallet: result=%+v err=%v", r, err)
+	}
+	for _, u := range store.usages {
+		if u.Question != level {
+			t.Fatalf("call recorded for %q without a wallet, want %q", u.Question, level)
+		}
 	}
 }

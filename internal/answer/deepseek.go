@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,6 +21,7 @@ const maxProgrammingResponseBytes int64 = 8 << 20
 type DeepSeek struct {
 	apiKey            string
 	baseURL           string
+	model             string
 	client            *http.Client
 	timeout           time.Duration
 	prices            map[string]Pricing
@@ -92,8 +95,42 @@ func NewDeepSeek(cfg Config) (*DeepSeek, error) {
 	if imageReserve < 0 || imageReserve > 1000000 {
 		return nil, &Error{Kind: "invalid_image_token_reserve"}
 	}
-	return &DeepSeek{apiKey: cfg.APIKey, baseURL: base, client: client, timeout: cfg.Timeout, prices: cp, imageTokenReserve: imageReserve}, nil
+	model := strings.TrimSpace(cfg.Model)
+	if model != "" && !validPricing(cp[model]) {
+		return nil, &Error{Kind: "price_unavailable"}
+	}
+	return &DeepSeek{apiKey: cfg.APIKey, baseURL: base, model: model, client: client, timeout: cfg.Timeout, prices: cp, imageTokenReserve: imageReserve}, nil
 }
+
+// DeepSeekModel reports whether a model is one of DeepSeek's that the
+// profiles are made for, which take DeepSeek's thinking options.
+func DeepSeekModel(model string) bool {
+	_, ok := DefaultPrices()[model]
+	return ok
+}
+
+// DeepSeekModels lists DeepSeek's models, the ones with prices built in, in
+// order of name.
+func DeepSeekModels() []string {
+	return slices.Sorted(maps.Keys(DefaultPrices()))
+}
+
+// adapt puts a built request into the form the configured service takes
+// (Config.Model).
+func (d *DeepSeek) adapt(w wireRequest) wireRequest {
+	if d.model == "" {
+		return w
+	}
+	w.Model = d.model
+	if !DeepSeekModel(d.model) {
+		w.Thinking, w.ReasoningEffort = nil, ""
+		w.MaxTokens = min(w.MaxTokens, MaxOutputTokens)
+	}
+	return w
+}
+
+// endpoint is the address of one of the service's endpoints.
+func (d *DeepSeek) endpoint(path string) string { return d.baseURL + "/" + path }
 
 func buildRequest(req Request) (wireRequest, error) {
 	snapshot, err := problem.Prepare(req.Problem)
@@ -235,6 +272,7 @@ func (d *DeepSeek) Generate(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		return Result{Duration: time.Since(started)}, err
 	}
+	wire = d.adapt(wire)
 	body, err := json.Marshal(wire)
 	if err != nil {
 		return Result{Duration: time.Since(started)}, &Error{Kind: "request_encode_failed"}
@@ -245,7 +283,7 @@ func (d *DeepSeek) Generate(ctx context.Context, req Request) (Result, error) {
 		callCtx, cancel = context.WithTimeout(ctx, d.timeout)
 		defer cancel()
 	}
-	httpReq, err := http.NewRequestWithContext(callCtx, http.MethodPost, d.baseURL+"/chat/completions", bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(callCtx, http.MethodPost, d.endpoint("chat/completions"), bytes.NewReader(body))
 	if err != nil {
 		return Result{Duration: time.Since(started)}, &Error{Kind: "request_build_failed"}
 	}

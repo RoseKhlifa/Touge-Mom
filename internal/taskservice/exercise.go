@@ -254,6 +254,12 @@ func (s *Service) runExercise(ctx context.Context, client exerciseProtocol, req 
 	if budget <= 0 || budget > s.cfg.BudgetMicroUSD {
 		budget = s.cfg.BudgetMicroUSD
 	}
+	// The paper is one question for the model's calls: they are recorded and
+	// limited for it, under its title in the student's spending log.
+	question := questionbank.ExerciseQuestion(req.Course, req.ExerciseID)
+	if question != "" {
+		_ = s.store.LabelQuestion(ctx, questionbank.QuestionLabel{Question: question, Title: r.Title})
+	}
 	profile := answer.DefaultProfile()
 	profile.MaxTokens = 8192
 	modelRequest := answer.ExerciseRequest{Problem: snapshot, Profile: profile}
@@ -277,7 +283,7 @@ func (s *Service) runExercise(ctx context.Context, client exerciseProtocol, req 
 			}
 		}
 		// The desktop client's spending limits; see the programming solver.
-		hold, holdErr := spend.JobFrom(ctx).Reserve(ctx, estimate.CostMicroUSD)
+		hold, holdErr := spend.From(ctx).Reserve(ctx, question, estimate.CostMicroUSD)
 		if holdErr != nil {
 			var limit *spend.LimitError
 			if !errors.As(holdErr, &limit) {
@@ -287,7 +293,7 @@ func (s *Service) runExercise(ctx context.Context, client exerciseProtocol, req 
 			r.Status, r.ReasonCode = "budget_exhausted", limit.Reason()
 			return r, nil
 		}
-		defer hold.Settle(0, true)
+		defer hold.Release()
 		r.ReservedMicroUSD += estimate.CostMicroUSD
 		r.ModelCalls++
 		if e := persist(); e != nil {
@@ -312,9 +318,9 @@ func (s *Service) runExercise(ctx context.Context, client exerciseProtocol, req 
 			version = "provider-reported"
 		}
 		durable, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-		usageErr := s.store.RecordUsage(durable, questionbank.Usage{RunID: r.RunID, Provider: "deepseek", Model: generated.Model, PricingVersion: version, InputTokens: generated.Usage.PromptTokens, CachedInputTokens: generated.Usage.CacheHitTokens, OutputTokens: generated.Usage.CompletionTokens, ReservedMicroUSD: estimate.CostMicroUSD, CostMicroUSD: cost, Status: usageStatus, FinishReason: generated.FinishReason, LatencyMillis: generated.Duration.Milliseconds()})
+		usageErr := s.store.RecordUsage(durable, questionbank.Usage{RunID: r.RunID, Question: question, Provider: "deepseek", Model: generated.Model, PricingVersion: version, InputTokens: generated.Usage.PromptTokens, CachedInputTokens: generated.Usage.CacheHitTokens, OutputTokens: generated.Usage.CompletionTokens, ReservedMicroUSD: estimate.CostMicroUSD, CostMicroUSD: cost, Status: usageStatus, FinishReason: generated.FinishReason, LatencyMillis: generated.Duration.Milliseconds()})
 		cancel()
-		hold.Settle(generated.CostMicroUSD, generated.CostKnown)
+		hold.Release()
 		if usageErr != nil {
 			r.Status = "usage_persistence_failed"
 			r.ReasonCode = "usage_persistence_failed"

@@ -34,6 +34,34 @@ export function dateOf(value?: string): string {
   return `${field('year')}年${field('month')}月${field('day')}日`;
 }
 
+/** 12月15日 09:30:12, Beijing time, for a single call of the model; '' when unknown. */
+export function stampOf(value?: string): string {
+  const at = value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(at)) return '';
+  const parts = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(at));
+  const field = (type: string): string => parts.find(part => part.type === type)?.value || '';
+  return `${field('month')}月${field('day')}日 ${field('hour')}:${field('minute')}:${field('second')}`;
+}
+
+/** When something went on, Beijing time: 今天 09:30–09:42, or 12月14日 23:50 – 12月15日 00:10. */
+export function timeSpan(first?: string, last?: string, now = new Date()): string {
+  const start = clockOf(first);
+  if (!start) return '';
+  const from = `${dayOf(first, now)} ${start}`, end = clockOf(last);
+  if (!end || (dayOf(last, now) === dayOf(first, now) && end === start)) return from;
+  return dayOf(last, now) === dayOf(first, now) ? `${from}–${end}` : `${from} – ${dayOf(last, now)} ${end}`;
+}
+
+/** A count of tokens with thousands marked: 12,345. */
+export function tokens(count: number): string {
+  return Math.max(0, Math.round(count)).toLocaleString('en-US');
+}
+
+/** Whether a model service address is DeepSeek's own, where the model may be left to choose itself. */
+export function deepSeekAddress(baseUrl: string): boolean {
+  return /^(https:\/\/api\.deepseek\.com\/?)?$/i.test(baseUrl.trim());
+}
+
 /** A download's size: 29.0 MB. */
 export function megabytes(bytes: number): string {
   return `${(Math.max(0, bytes) / 1048576).toFixed(1)} MB`;

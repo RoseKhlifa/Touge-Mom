@@ -2028,12 +2028,12 @@ await test('desktop client settings page', async t => {
   });
   await t.test('spending limits are typed in yuan, saved in fen and say what this month cost', async () => {
     const posts = [];
-    let current = localSettings({ first_run_acknowledged: true, model: { configured: true, key_hint: 'sk-…abcd' }, spending: { task_limit_fen: 1500, month_limit_fen: 0, month_spent_fen: 37 } });
+    let current = localSettings({ first_run_acknowledged: true, model: { configured: true, key_hint: 'sk-…abcd' }, spending: { question_limit_fen: 50, month_limit_fen: 0, month_spent_fen: 37 } });
     const page = await app({
       '/api/local/settings': options => {
         if (options?.method === 'POST') {
           const body = JSON.parse(options.body); posts.push(body);
-          current = { ...current, spending: { ...current.spending, task_limit_fen: body.task_spend_limit_fen, month_limit_fen: body.month_spend_limit_fen } };
+          current = { ...current, spending: { ...current.spending, question_limit_fen: body.question_spend_limit_fen, month_limit_fen: body.month_spend_limit_fen } };
         }
         return ok(current);
       },
@@ -2042,34 +2042,73 @@ await test('desktop client settings page', async t => {
     assert.match(page.html(), /花费上限/);
     assert.match(page.html(), /云端题库有答案的关卡不花钱/);
     assert.match(page.html(), /本月已花约 0\.37 元，每月不设上限/);
-    assert.equal(page.get('#local-task-limit').value, '15');
+    assert.equal(page.get('#local-question-limit').value, '0.50');
     assert.equal(page.get('#local-month-limit').value, '');
     // Empty is no limit; decimals and a trailing 元 are fine.
-    page.get('#local-task-limit').value = ' ';
+    page.get('#local-question-limit').value = ' ';
     page.get('#local-month-limit').value = '20.5元';
     page.get('[data-action="local-save-limits"]').dispatch('click'); await settle();
-    assert.deepEqual(posts.at(-1), { task_spend_limit_fen: 0, month_spend_limit_fen: 2050 });
-    assert.equal(page.get('#local-task-limit').value, '');
+    assert.deepEqual(posts.at(-1), { question_spend_limit_fen: 0, month_spend_limit_fen: 2050 });
+    assert.equal(page.get('#local-question-limit').value, '');
     assert.equal(page.get('#local-month-limit').value, '20.50');
     assert.match(page.html(), /本月已花约 0\.37 元，每月上限 20\.50 元/);
     // Anything else stays on the page with a reason, in the limits' own card.
     const sent = posts.length;
     for (const typed of ['-3', '1.234', '10001', '十五']) {
-      page.get('#local-task-limit').value = typed;
+      page.get('#local-question-limit').value = typed;
       page.get('[data-action="local-save-limits"]').dispatch('click'); await settle();
       assert.equal(posts.length, sent, `${typed} was sent`);
       assert.match(page.html(), /请填 0 到 10000 之间的金额/);
-      assert.equal(page.get('#local-task-limit').value, typed, 'the typed value is kept');
+      assert.equal(page.get('#local-question-limit').value, typed, 'the typed value is kept');
     }
     const card = page.html().match(/id="local-spend-title"[\s\S]*?<\/section>/)?.[0] ?? '';
     assert.match(card, /请填 0 到 10000 之间的金额/);
     // At the month's limit the page says what stops and when it comes back.
     current = { ...current, spending: { ...current.spending, month_spent_fen: 2013 } };
-    page.get('#local-task-limit').value = '15'; page.get('#local-month-limit').value = '20';
+    page.get('#local-question-limit').value = '1'; page.get('#local-month-limit').value = '20';
     page.get('[data-action="local-save-limits"]').dispatch('click'); await settle();
-    assert.deepEqual(posts.at(-1), { task_spend_limit_fen: 1500, month_spend_limit_fen: 2000 });
+    assert.deepEqual(posts.at(-1), { question_spend_limit_fen: 100, month_spend_limit_fen: 2000 });
     assert.doesNotMatch(page.html(), /请填 0 到 10000 之间的金额/);
     assert.match(page.html(), /local-note warn" role="status">本月已花约 20\.13 元，已到每月上限 20 元：需要模型的关卡会停下/);
+  });
+  await t.test('another model service is fetched for its models and saved with the model and its price', async () => {
+    const posts = [], lists = [];
+    let current = localSettings({ first_run_acknowledged: true, model: { configured: true, key_hint: 'sk-…abcd', known_models: ['deepseek-flash', 'deepseek-v4-pro'] } });
+    const page = await app({
+      '/api/local/settings': options => {
+        if (options?.method === 'POST') {
+          const body = JSON.parse(options.body); posts.push(body);
+          current = { ...current, model: { ...current.model, base_url: body.model_base_url, model: body.model, priced: true, input_fen: body.model_input_fen || 1000, output_fen: body.model_output_fen || 3000 } };
+        }
+        return ok(current);
+      },
+      '/api/local/model-list': options => {
+        lists.push(JSON.parse(options.body));
+        return ok({ base_url: 'https://relay.example.com/v1', models: ['qwen3-coder-plus', 'glm-4.6'] });
+      },
+    }, { hostname: '127.0.0.1' });
+    page.get('[data-nav="settings"]').dispatch('click'); await settle();
+    page.get('#local-base-url').value = 'https://relay.example.com';
+    page.get('[data-action="local-list-models"]').dispatch('click'); await settle();
+    // The saved key asks for the list unless one is typed; the address comes back as the client uses it.
+    assert.deepEqual(lists.at(-1), { base_url: 'https://relay.example.com', api_key: '' });
+    assert.equal(page.get('#local-base-url').value, 'https://relay.example.com/v1');
+    assert.match(page.html(), /<option value="qwen3-coder-plus"><\/option><option value="glm-4\.6"><\/option>/);
+    assert.match(page.html(), /这个服务有 2 个模型/);
+    page.get('#local-model').value = 'glm-4.6';
+    page.get('#local-model-input').value = '2';
+    page.get('#local-model-output').value = '8.5';
+    page.get('[data-action="local-save-model"]').dispatch('click'); await settle();
+    assert.deepEqual(posts.at(-1), { model_base_url: 'https://relay.example.com/v1', model: 'glm-4.6', model_input_fen: 200, model_output_fen: 850 });
+    assert.equal(page.get('#local-model').value, 'glm-4.6');
+    assert.equal(page.get('#local-model-output').value, '8.50');
+    // A price that is not an amount stays on the page with a reason.
+    const sent = posts.length;
+    page.get('#local-model-input').value = '两元';
+    page.get('[data-action="local-save-model"]').dispatch('click'); await settle();
+    assert.equal(posts.length, sent);
+    assert.match(page.html(), /价格请填每百万 token 0 到 10000 元/);
+    assert.equal(page.get('#local-model-input').value, '两元');
   });
   await t.test('the settings page shows the version and updates, checks on request and keeps the automatic checks a setting', async () => {
     const posts = [];

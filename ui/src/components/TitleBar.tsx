@@ -22,11 +22,11 @@ function ModelPill() {
   }
   const name = providerName(local.model.baseUrl);
   const balance = balanceText(test);
-  const failed = test && !test.ok && test.error !== 'unsupported';
+  const failed = test && ((!test.ok && test.error !== 'unsupported') || test.missing);
   const mark = testing ? <span className="mk busy" /> : failed ? <span className="mk warn"><Icon name="bang" /></span> : <span className="mk ok"><Icon name="tick" /></span>;
   const detail = testing ? '正在测试连接' : test ? modelTestText(test) : '点开看余额、测试连接';
   return (
-    <button type="button" className="pill" data-fly="model" aria-haspopup="dialog" onClick={() => toggleFly('model')} {...tip(`模型 · ${name}`, detail)}>
+    <button type="button" className="pill" data-fly="model" aria-haspopup="dialog" onClick={() => toggleFly('model')} {...tip(`模型 · ${name}${local.model.model ? ` · ${local.model.model}` : ''}`, detail)}>
       {mark}{name}{balance ? <span className="meta">余额 <span className="num">{balance.replace(/ 元$/, '')}</span>{balance.endsWith(' 元') ? ' 元' : ''}</span> : null}<Icon name="down" />
     </button>
   );

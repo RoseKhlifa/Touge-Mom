@@ -46,6 +46,7 @@ func (d *DeepSeek) Estimate(req Request) (Estimate, error) {
 	if err != nil {
 		return Estimate{}, err
 	}
+	wire = d.adapt(wire)
 	p, ok := d.prices[wire.Model]
 	if !ok || !validPricing(p) {
 		return Estimate{}, &Error{Kind: "price_unavailable"}

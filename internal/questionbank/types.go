@@ -103,4 +103,7 @@ type Usage struct {
 	FinishReason      string    `json:"finish_reason"`
 	LatencyMillis     int64     `json:"latency_millis"`
 	CreatedAt         time.Time `json:"created_at"`
+	// Question is the question the call was made for (LevelQuestion,
+	// ExerciseQuestion), or "" when the caller does not name one.
+	Question string `json:"question,omitempty"`
 }

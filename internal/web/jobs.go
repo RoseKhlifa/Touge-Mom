@@ -38,30 +38,32 @@ type JobRuntime struct {
 	model atomic.Pointer[runtimeModel]
 	// spending holds the student's spending limits (Config.SpendLimits); nil
 	// in the hosted service.
-	spending *spend.Month
+	spending *spend.Wallet
 }
 
-// unlimitedCourseBudgetMicroUSD replaces the course jobs' built-in ceiling
-// when the student's own limits govern ($1000: no job comes near it).
-const unlimitedCourseBudgetMicroUSD = 1_000_000_000
-
 // SetSpendLimits sets the student's limits in micro-USD, zero for none: what
-// one job and what the calendar month may spend on the model. Jobs under way
-// keep their own limit; the month's applies to their next call. Without
+// one question and what the calendar month may spend on the model. They apply
+// from the next call on, in the jobs under way too. Without
 // Config.SpendLimits it does nothing.
-func (r *JobRuntime) SetSpendLimits(task, month int64) {
+func (r *JobRuntime) SetSpendLimits(question, month int64) {
 	if r.spending != nil {
-		r.spending.SetLimits(task, month)
+		r.spending.SetLimits(question, month)
 	}
 }
 
-// jobContext gives a job its wallet when the student's limits govern: its
-// model calls draw on the task limit in force as it starts and on the month's.
+// jobContext gives a job the wallet when the student's limits govern: its
+// model calls draw on the limits of their question and of the month.
 func (r *JobRuntime) jobContext(ctx context.Context) context.Context {
 	if r.spending == nil {
 		return ctx
 	}
-	return spend.WithJob(ctx, r.spending.Start())
+	return spend.With(ctx, r.spending)
+}
+
+// SpendByQuestion lists the model's calls by question, the questions whose
+// calls were recorded most recently first, at most limit of them.
+func (r *JobRuntime) SpendByQuestion(ctx context.Context, limit int) ([]questionbank.QuestionSpending, error) {
+	return r.bank.SpendByQuestion(ctx, limit)
 }
 
 // Spending reads this month's model spending and the limits.
@@ -100,12 +102,24 @@ func (r *JobRuntime) ActiveAnswers() int {
 	return stats.AnswerRunning + stats.AnswerQueued
 }
 
-func (r *JobRuntime) SetModel(key, baseURL string) error {
+// Model is the model service jobs use.
+type Model struct {
+	// Key is empty for none.
+	Key     string
+	BaseURL string
+	// Name is the model every call asks for, and Price what it costs when it
+	// is not one of DeepSeek's (answer.Config.Model); an empty Name is
+	// DeepSeek's own choice of models.
+	Name  string
+	Price answer.Pricing
+}
+
+func (r *JobRuntime) SetModel(m Model) error {
 	current := r.model.Load()
 	if current == nil {
 		return errors.New("job runtime is not initialized")
 	}
-	next, err := newRuntimeModel(current.service, key, baseURL, r.modelTimeout)
+	next, err := newRuntimeModel(current.service, m, r.modelTimeout)
 	if err != nil {
 		return err
 	}
@@ -113,11 +127,15 @@ func (r *JobRuntime) SetModel(key, baseURL string) error {
 	return nil
 }
 
-func newRuntimeModel(base *taskservice.Service, key, baseURL string, timeout time.Duration) (*runtimeModel, error) {
-	if key == "" {
+func newRuntimeModel(base *taskservice.Service, m Model, timeout time.Duration) (*runtimeModel, error) {
+	if m.Key == "" {
 		return &runtimeModel{service: base.WithProvider(nil)}, nil
 	}
-	deepseek, err := answer.NewDeepSeek(answer.Config{APIKey: key, BaseURL: baseURL, Timeout: timeout})
+	prices := answer.DefaultPrices()
+	if m.Name != "" && !answer.DeepSeekModel(m.Name) {
+		prices[m.Name] = m.Price
+	}
+	deepseek, err := answer.NewDeepSeek(answer.Config{APIKey: m.Key, BaseURL: m.BaseURL, Timeout: timeout, Model: m.Name, Prices: prices})
 	if err != nil {
 		return nil, errors.New("initialize model provider failed")
 	}
@@ -241,12 +259,9 @@ func NewJobRuntime(cfg Config) (*JobRuntime, error) {
 	if err != nil {
 		return nil, errors.New("open question bank failed")
 	}
-	serviceConfig := taskservice.Config{ModelConcurrency: cfg.ModelConcurrency, Timeout: cfg.JobTimeout, DisableLegacyIndependentReview: true, HomeworkParallelism: cfg.HomeworkParallelism, EnableProFreshSolve: cfg.ProFreshSolve, Shared: cfg.Shared}
-	if cfg.SpendLimits {
-		serviceConfig.CourseBudgetMicroUSD = unlimitedCourseBudgetMicroUSD
-	}
+	serviceConfig := taskservice.Config{ModelConcurrency: cfg.ModelConcurrency, Timeout: cfg.JobTimeout, DisableLegacyIndependentReview: true, HomeworkParallelism: cfg.HomeworkParallelism, EnableProFreshSolve: cfg.ProFreshSolve, Shared: cfg.Shared, StudentLimits: cfg.SpendLimits}
 	base := taskservice.New(bank, nil, serviceConfig)
-	model, err := newRuntimeModel(base, key, cfg.ModelBaseURL, cfg.ModelTimeout)
+	model, err := newRuntimeModel(base, Model{Key: key, BaseURL: cfg.ModelBaseURL}, cfg.ModelTimeout)
 	if err != nil {
 		bank.Close()
 		return nil, err
@@ -258,7 +273,7 @@ func NewJobRuntime(cfg Config) (*JobRuntime, error) {
 	}
 	runtime := &JobRuntime{manager: manager, bank: bank, modelConcurrency: cfg.ModelConcurrency, modelTimeout: cfg.ModelTimeout}
 	if cfg.SpendLimits {
-		runtime.spending = spend.NewMonth(bank.SpendSince)
+		runtime.spending = spend.New(bank)
 	}
 	runtime.model.Store(model)
 	collector := &taskservice.Collector{Bank: bank, Limits: taskservice.DefaultCollectionLimits(), Shared: cfg.Shared}
