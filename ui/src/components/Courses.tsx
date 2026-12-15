@@ -2,7 +2,7 @@ import { useShallow } from 'zustand/react/shallow';
 import type { Course, Exercise, Homework } from '../../../web/src/types';
 import { deadline } from '../../../web/src/ui';
 import {
-  askStartAll, askStartCourse, askStartExam, askStartPicked, clearPicks, courseCache, loadCourses, openExternal, openSettings,
+  askStartAll, askStartCourse, askStartExam, askStartPicked, clearPicks, courseCache, loadCourses, openExternal, openHelp, openSettings,
   selectCourse, selectTask, setCourseTab, setTab, togglePick,
 } from '../actions';
 import { deadlineAt, pastDeadline, shortName, todayLine } from '../format';
@@ -55,7 +55,7 @@ export function CourseRail() {
   const right = (count: number, ready: boolean, failedRead: boolean, done: boolean) => {
     if (!ready) return failedRead ? <span>没同步上</span> : <Spinner />;
     if (count) return <>还差 <b className="num">{count}</b> 份</>;
-    return done ? <span className="seal sm">完成</span> : <span>没有作业</span>;
+    return done ? <span className="seal sm">完成</span> : <span>没有未完成作业</span>;
   };
   return (
     <aside className="rail" aria-label="课程列表">
@@ -101,7 +101,8 @@ function KeyNote() {
   return (
     <div className="snote">
       <Icon name="bang" />
-      <span className="grow">还没设置模型 key：云端题库里有答案的关照常做，其余的会等你设置。</span>
+      <span className="grow">还没设置模型 key：云端题库里有答案的关照常做，题库里没有的关会等你设置。</span>
+      <button type="button" className="btn sm ghost" onClick={() => openHelp('source')}>答案从哪来</button>
       <button type="button" className="btn sm" onClick={() => openSettings('model')}>去设置</button>
     </div>
   );

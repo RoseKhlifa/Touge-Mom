@@ -103,9 +103,8 @@ type App struct {
 	cloud   *cloudsync.Sync
 	sharing atomic.Bool
 
-	// remember mirrors the setting; login is the sign-in kept (login.go).
-	remember atomic.Bool
-	login    loginState
+	// login is the list of saved accounts (accounts.go).
+	login loginState
 
 	// updates is the desktop program's updater; nil without one.
 	updates Updates
@@ -151,7 +150,6 @@ func Open(opts Options) (*App, error) {
 		app.logf = func(string, ...any) {}
 	}
 	app.sharing.Store(!saved.UploadAnswersOff)
-	app.remember.Store(!saved.RememberLoginOff)
 	if app.updates != nil {
 		app.updates.SetAuto(!saved.AutoUpdateOff)
 	}
@@ -181,8 +179,8 @@ func Open(opts Options) (*App, error) {
 		cfg.Shared, cfg.JobGate = app.cloud, app.cloud.Gate
 	}
 	cfg.OnLogin = app.signedIn
-	// Jobs that quitting stopped carry on after the next sign-in, which the
-	// remembered sign-in makes at start.
+	// Jobs that quitting stopped carry on after the account's next sign-in,
+	// which an account that signs in by itself makes at start.
 	cfg.ResumeStoppedJobs = true
 	// The student's spending limits (spending.go) govern the model's cost.
 	cfg.SpendLimits = true
@@ -234,9 +232,9 @@ func (a *App) closeCloud() {
 	}
 }
 
-// Run performs the periodic work of the service until ctx ends: the
-// remembered sign-in is resumed, expired sessions are dropped, the sign-in's
-// renewed cookies are kept and jobs Educoder refused are retried.
+// Run performs the periodic work of the service until ctx ends: the last
+// account signs in by itself if it does, expired sessions are dropped, the
+// sign-in's renewed cookies are kept and jobs Educoder refused are retried.
 func (a *App) Run(ctx context.Context) {
 	if a.cloud != nil {
 		go a.cloud.Run(ctx)
@@ -335,14 +333,31 @@ func (a *App) route(w http.ResponseWriter, r *http.Request) {
 		// A sign-in or sign-out the student starts comes after a resume under
 		// way, so that it has the last word.
 		a.waitResume(r.Context())
-		if path == "/api/auth/logout" && r.Method == http.MethodPost {
-			a.signOut()
+		choice, signing := signInChoiceOf(r)
+		client, user, signed := a.current()
+		before := a.window.cookie(web.SessionCookieName)
+		if path == "/api/auth/logout" && r.Method == http.MethodPost && signed {
+			a.unkeep(client, user)
+		}
+		if signing && signed {
+			a.saveLogin() // the account a sign-in would leave
 		}
 		a.server.ServeHTTP(w, r)
+		if after := a.window.cookie(web.SessionCookieName); signing && after != "" && after != before {
+			// The sign-in replaced the window's session. The service drops the
+			// session the request carried, but a sign-in that waited for a
+			// resume carried none.
+			if before != "" {
+				a.server.Store().Delete(before)
+			}
+			if client, user, ok := a.current(); ok {
+				a.keepSignIn(client, user, choice)
+			}
+		}
 		// Canceling a WeChat sign-in (starting another cancels the last one)
 		// takes back the session it may have opened; that sign-in is not kept.
-		if (path == "/api/auth/wechat/cancel" || path == "/api/auth/wechat/start") && !a.windowSignedIn() {
-			a.dropSignIn()
+		if (path == "/api/auth/wechat/cancel" || path == "/api/auth/wechat/start") && signed && !a.windowSignedIn() {
+			a.unkeep(nil, user)
 		}
 		return
 	}
@@ -366,15 +381,30 @@ func (a *App) handleLocal(w http.ResponseWriter, r *http.Request) {
 		a.openExternal(w, r)
 	case r.URL.Path == "/api/local/resume" && r.Method == http.MethodPost:
 		a.handleResume(w, r)
+	case r.URL.Path == "/api/local/accounts/use" && r.Method == http.MethodPost:
+		a.handleUseAccount(w, r)
+	case r.URL.Path == "/api/local/accounts/leave" && r.Method == http.MethodPost:
+		a.handleLeave(w, r)
+	case r.URL.Path == "/api/local/accounts/forget" && r.Method == http.MethodPost:
+		a.handleForgetAccount(w, r)
+	case r.URL.Path == "/api/local/accounts/update" && r.Method == http.MethodPost:
+		a.handleUpdateAccount(w, r)
 	case r.URL.Path == "/api/local/update" && r.Method == http.MethodGet,
 		(r.URL.Path == "/api/local/update/check" || r.URL.Path == "/api/local/update/apply") && r.Method == http.MethodPost:
 		a.handleUpdate(w, r)
-	case r.URL.Path == "/api/local/settings" || r.URL.Path == "/api/local/model-test" || r.URL.Path == "/api/local/open" || r.URL.Path == "/api/local/resume",
-		r.URL.Path == "/api/local/update" || r.URL.Path == "/api/local/update/check" || r.URL.Path == "/api/local/update/apply":
+	case localPaths[r.URL.Path]:
 		writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "请求方法不支持")
 	default:
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "接口不存在")
 	}
+}
+
+// localPaths are the paths handleLocal serves, so that another method on
+// one of them is told so.
+var localPaths = map[string]bool{
+	"/api/local/settings": true, "/api/local/model-test": true, "/api/local/open": true, "/api/local/resume": true,
+	"/api/local/update": true, "/api/local/update/check": true, "/api/local/update/apply": true,
+	"/api/local/accounts/use": true, "/api/local/accounts/leave": true, "/api/local/accounts/forget": true, "/api/local/accounts/update": true,
 }
 
 type settingsView struct {
@@ -385,9 +415,10 @@ type settingsView struct {
 	Model                modelView `json:"model"`
 	UploadAnswers        bool      `json:"upload_answers"`
 	FirstRunAcknowledged bool      `json:"first_run_acknowledged"`
-	// RememberLogin is whether the sign-in is kept between runs: the setting
-	// is on and there is a keychain for its key.
-	RememberLogin bool `json:"remember_login"`
+	// Accounts is the accounts that signed in on this computer, the last one
+	// used first, and what is kept for each (accounts.go). It is empty
+	// without a keychain, which then keeps nothing.
+	Accounts []accountView `json:"accounts"`
 	// Spending is the model's spending limits and this month's spending.
 	Spending spendingView `json:"spending"`
 	// AutoUpdate is whether the program looks for updates by itself, and
@@ -440,7 +471,6 @@ type settingsUpdate struct {
 	ModelBaseURL         *string `json:"model_base_url"`
 	UploadAnswers        *bool   `json:"upload_answers"`
 	FirstRunAcknowledged *bool   `json:"first_run_acknowledged"`
-	RememberLogin        *bool   `json:"remember_login"`
 	// The spending limits in fen; zero is no limit.
 	TaskSpendLimitFen  *int64 `json:"task_spend_limit_fen"`
 	MonthSpendLimitFen *int64 `json:"month_spend_limit_fen"`
@@ -487,9 +517,6 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.FirstRunAcknowledged != nil {
 		next.FirstRunAcknowledged = next.FirstRunAcknowledged || *input.FirstRunAcknowledged
-	}
-	if input.RememberLogin != nil {
-		next.RememberLoginOff = !*input.RememberLogin
 	}
 	if input.AutoUpdate != nil {
 		next.AutoUpdateOff = !*input.AutoUpdate
@@ -551,18 +578,11 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	rememberChanged := next.RememberLoginOff != a.settings.RememberLoginOff
 	a.modelKey, a.settings = key, next
 	a.sharing.Store(!next.UploadAnswersOff)
-	a.remember.Store(!next.RememberLoginOff)
 	a.applySpendLimits(next)
 	if a.updates != nil {
 		a.updates.SetAuto(!next.AutoUpdateOff)
-	}
-	if rememberChanged && next.RememberLoginOff {
-		a.forgetLogin()
-	} else if rememberChanged {
-		a.saveLogin()
 	}
 	writeJSON(w, http.StatusOK, a.viewLocked())
 }
@@ -572,9 +592,9 @@ func (a *App) viewLocked() settingsView {
 		Mode: "local", Version: buildinfo.Current(), DataDir: a.dir, SecretStore: a.secrets.Kind(),
 		Model:         modelView{Configured: a.modelKey != "", KeyHint: keyHint(a.modelKey), BaseURL: a.settings.ModelBaseURL},
 		UploadAnswers: !a.settings.UploadAnswersOff, FirstRunAcknowledged: a.settings.FirstRunAcknowledged,
-		RememberLogin: !a.settings.RememberLoginOff && a.secrets.Kind() == "keychain",
-		Spending:      a.spending(a.settings),
-		AutoUpdate:    !a.settings.AutoUpdateOff,
+		Accounts:   a.accountViews(),
+		Spending:   a.spending(a.settings),
+		AutoUpdate: !a.settings.AutoUpdateOff,
 	}
 	if a.cloud != nil {
 		state := a.cloud.State()
@@ -691,9 +711,9 @@ type apiError struct {
 	Message string `json:"message"`
 }
 
-// handleResume signs the window in with the sign-in remembered from an
-// earlier run, if Educoder still accepts it, and says how that went (see
-// the resume constants). The page asks once as it opens.
+// handleResume signs the window in with the last account used, if it signs
+// in by itself and Educoder still accepts what is kept for it, and says how
+// that went (see the resume constants). The page asks once as it opens.
 func (a *App) handleResume(w http.ResponseWriter, r *http.Request) {
 	var input struct{}
 	if err := decodeJSON(r, &input); err != nil {

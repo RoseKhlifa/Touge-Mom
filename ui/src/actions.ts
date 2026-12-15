@@ -2,9 +2,10 @@ import { ApiRequestError } from '../../web/src/api';
 import { CourseDetailsCache } from '../../web/src/course-cache';
 import { canCancelJob, canRetryJob, jobTitle, pendingJob, serviceJob, serviceStatus } from '../../web/src/jobs';
 import { modelTestText, yuan } from '../../web/src/local';
-import type { AnswerJob, Course, Exercise, JobRequest, LocalSettingsUpdate, LocalUpdate, ModelTestResult, User } from '../../web/src/types';
+import type { AccountChange, AnswerJob, Course, Exercise, JobRequest, LocalAccount, LocalSettingsUpdate, LocalUpdate, ModelTestResult, User } from '../../web/src/types';
 import { api, links } from './api';
 import { answerClose, shell, type CloseKind } from './env';
+import type { HelpTopic } from './help';
 import { useApp, type Confirm, type CourseTab, type Layer, type SettingsPage, type SkinMode, type Tab, type Toast } from './store';
 import { courseWork, homeworkPickable } from './work';
 
@@ -14,7 +15,7 @@ const get = useApp.getState;
 /** Bumps on every sign-in and sign-out; replies to an older session are dropped. */
 let session = 0;
 
-export const resumeUnreachable = '暂时连不上头歌，没能恢复上次的登录。';
+export const resumeUnreachable = '暂时连不上头歌，没能自动登录。';
 
 /** The homework and exam lists of each course, read in the background. */
 export const courseCache = new CourseDetailsCache({
@@ -107,7 +108,7 @@ export function openSettings(page?: SettingsPage): void {
     };
   });
 }
-export function openHelp(topic = 0): void {
+export function openHelp(topic: HelpTopic = 'source'): void {
   set({ helpTopic: topic });
   openLayer({ kind: 'help' });
 }
@@ -127,7 +128,7 @@ export function openExternal(url: string): void {
 
 // ------------------------------------------------------------------ session
 
-/** boot asks the service who is signed in, reopening the remembered sign-in first. */
+/** boot asks the service who is signed in, after the last account's automatic sign-in. */
 export async function boot(): Promise<void> {
   const mine = ++session;
   // A plain browser has no client settings; a later try keeps what the first read.
@@ -146,7 +147,7 @@ export async function boot(): Promise<void> {
     let status = 'none';
     try { status = await api.resumeLogin(); } catch { /* Nothing to reopen. */ }
     if (mine !== session) return;
-    if (status === 'expired') note = '上次的登录已失效，请重新登录。';
+    if (status === 'expired') note = '上次的登录已经失效，请重新登录。';
     else if (status === 'unreachable') note = resumeUnreachable;
   }
   try {
@@ -159,7 +160,7 @@ export async function boot(): Promise<void> {
   }
 }
 
-/** retryResume tries the remembered sign-in again after Educoder could not be reached. */
+/** retryResume tries the automatic sign-in again after Educoder could not be reached. */
 export async function retryResume(): Promise<void> {
   set({ phase: 'starting', signInNote: '' });
   await boot();
@@ -169,7 +170,7 @@ export function signedIn(user: User): void {
   session++;
   const { firstRun, local } = get();
   set({
-    phase: 'signedIn', user, signInNote: '', tab: 'courses', selected: 'all', ctab: 'lab', picked: [], search: '', taskSel: '', jobDetail: null,
+    phase: 'signedIn', user, signInNote: '', signInPick: null, tab: 'courses', selected: 'all', ctab: 'lab', picked: [], search: '', taskSel: '', jobDetail: null,
     // The first run asks for a model key next, unless one is set already.
     firstRun: firstRun === 1 ? (local?.model.configured ? 0 : 2) : firstRun,
   });
@@ -205,11 +206,83 @@ export function askLogout(): void {
   const running = get().jobs.some(job => serviceJob(job) && pendingJob(job));
   confirm({
     icon: 'out', title: '退出登录？', warn: true, confirm: '退出登录',
-    lead: get().local?.rememberLogin
-      ? `会删掉这台电脑上保存的登录状态。${running ? '正在做的作业会停下，做完的关都保留。' : ''}`
-      : running ? '正在做的作业会停下，做完的关都保留。' : '退出以后要重新登录才能接着用。',
+    lead: `${running ? '正在做的作业不会停，会在后台接着做完。' : ''}${get().local ? '退出以后，下次打开不会自动登录这个账号。' : '退出以后要重新登录才能接着用。'}`,
     run: logout,
   });
+}
+
+// ------------------------------------------------------------------ saved accounts
+
+/** The sign-in answers that mean the student has to sign in as the account again. */
+const signInAgain = ['SIGN_IN_NEEDED', 'SIGN_IN_EXPIRED', 'PASSWORD_REFUSED'];
+export const mustSignIn = (error: unknown): boolean => error instanceof ApiRequestError && signInAgain.includes(error.code ?? '');
+
+/** What to tell the student when what was kept for an account does not sign it in. */
+export function signInAgainText(error: unknown, account: LocalAccount): string {
+  const code = error instanceof ApiRequestError ? error.code : '';
+  if (code === 'PASSWORD_REFUSED') return '记住的密码登录不上了，可能改过密码，请重新输入。';
+  const how = account.way === 'sms' ? '请用手机验证码登录' : account.way === 'wechat' ? '请用微信扫码登录' : '请输入密码';
+  return code === 'SIGN_IN_EXPIRED' ? `这个账号的登录已经失效，${how}。` : `${how}。`;
+}
+
+/**
+ * switchAccount signs the window in as another saved account with what is
+ * kept for it. When nothing kept works, the sign-in page opens on that
+ * account. The account left keeps its jobs going.
+ */
+export async function switchAccount(id: string): Promise<void> {
+  const { jobs, user, local } = get();
+  const running = jobs.some(job => serviceJob(job) && pendingJob(job));
+  const target = local?.accounts.find(account => account.id === id);
+  set({ fly: null, layers: [] });
+  toast(`正在切换到 ${target?.name ?? '这个账号'}…`, 'info', 2500);
+  try {
+    await api.useAccount(id);
+    const next = await api.me();
+    courseCache.clear();
+    signedIn(next);
+    toast(running && user ? `已经切换到 ${next.name}。${user.name} 正在做的作业会在后台接着做完。` : `已经切换到 ${next.name}。`, 'ok', running ? 6000 : 3600);
+  } catch (error) {
+    if (mustSignIn(error)) {
+      // The sign-in page opens on the account, with how to sign it in.
+      set({ signInPick: id });
+      resetSession(target ? signInAgainText(error, target) : '');
+      void refreshLocal();
+      return;
+    }
+    toast(`没能切换账号：${message(error, '请稍后再试')}`, 'warn', 5000);
+    void refreshLocal();
+  }
+}
+
+/** addAccount opens an empty sign-in page; the account the window leaves keeps what is kept for it. */
+export function addAccount(): void {
+  set({ signInPick: '' });
+  resetSession();
+  void api.leaveAccount().catch(() => { /* The window has dropped the account already. */ }).then(() => refreshLocal());
+}
+
+/** forgetAccount deletes an account from the list, with its remembered password. */
+export async function forgetAccount(account: LocalAccount): Promise<void> {
+  try {
+    set({ local: await api.forgetAccount(account.id) });
+    toast(`已经把 ${account.name} 从账号列表里删掉了。`);
+  } catch (error) {
+    toast(message(error, '没能删除，请稍后再试'), 'warn', 5000);
+  }
+}
+
+/** changeAccount changes what is kept for an account: its automatic sign-in, or its password. */
+export async function changeAccount(account: LocalAccount, change: AccountChange, done: string): Promise<void> {
+  set({ saving: true });
+  try {
+    set({ local: await api.updateAccount(account.id, change) });
+    toast(done);
+  } catch (error) {
+    toast(message(error, '保存失败，请稍后重试'), 'warn', 5000);
+  } finally {
+    set({ saving: false });
+  }
 }
 
 /** expired signs the student out when Educoder ended the session; it reports whether it did. */

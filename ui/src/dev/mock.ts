@@ -3,7 +3,8 @@
 // signedout or empty. Only development builds contain this file.
 import { ApiRequestError, type EducoderApi, type WechatLoginResult, type WechatLoginStart } from '../../../web/src/api';
 import type {
-  AnswerJob, Course, Exercise, Homework, JobList, JobRequest, LocalSettings, LocalSettingsUpdate, LocalUpdate, ModelTestResult, ProgressItem, ResumeStatus, User,
+  AccountChange, AnswerJob, Course, Exercise, Homework, JobList, JobRequest, LocalAccount, LocalSettings, LocalSettingsUpdate, LocalUpdate, ModelTestResult, ProgressItem,
+  ResumeStatus, SignInChoice, User,
 } from '../../../web/src/types';
 
 type Mark = 'ok' | 'warn' | '';
@@ -45,14 +46,19 @@ export function sampleApi(scene: string): EducoderApi {
   const byId = new Map(samples.map(sample => [sample.id, sample]));
   const first = scene === 'first';
   let signed = !first && scene !== 'signedout';
-  const user: User = { login: 'sample-student', name: '示例同学' };
+  let user: User = { login: 'sample-student', name: '示例同学' };
   let jobSeq = 10;
   let wechatAt = 0;
 
   const local: LocalSettings = {
     version: '0.1.209', dataDir: 'C:\\Users\\示例\\AppData\\Roaming\\TougeMom', secretStore: 'keychain',
     model: { configured: !['first', 'nokey'].includes(scene), keyHint: 'sk-…a1b2', baseUrl: '' },
-    uploadAnswers: true, firstRunAcknowledged: !first, rememberLogin: true,
+    uploadAnswers: true, firstRunAcknowledged: !first,
+    accounts: first ? [] : [
+      { id: '4567890', name: '示例同学', account: '13000000000', login: 'sample-student', way: 'password', password: false, session: true, auto: scene !== 'signedout', current: signed },
+      { id: '4567891', name: '示例同学乙', account: 'sample-two', login: 'sample-two', way: 'password', password: true, session: true, auto: false, current: false },
+      { id: '4567892', name: '示例同学丙', account: 'sample-three', login: 'sample-three', way: 'wechat', password: false, session: false, auto: false, current: false },
+    ],
     cloud: { enabled: true, reachable: true, tooOld: false, minimumVersion: '', pending: 0, sent: scene === 'run' ? 12 : 0 },
     spending: { taskLimitFen: 1500, monthLimitFen: 0, monthSpentFen: ['first', 'nokey'].includes(scene) ? 0 : 236 },
     autoUpdate: true,
@@ -173,34 +179,51 @@ export function sampleApi(scene: string): EducoderApi {
   }, 2200);
 
   const needSignIn = (): never => { throw new ApiRequestError('登录已过期，请重新登录', 401, 'UNAUTHENTICATED'); };
+  // The saved accounts, as the client keeps them (accounts.go).
+  const signInAs = (entry: Omit<LocalAccount, 'current'>, choice?: SignInChoice): void => {
+    const kept = { ...entry, password: entry.way === 'password' ? Boolean(choice?.rememberPassword) : entry.password, auto: choice ? choice.auto : entry.auto };
+    kept.session = kept.password || kept.auto;
+    local.accounts = [{ ...kept, current: true }, ...local.accounts.filter(item => item.id !== entry.id).map(item => ({ ...item, current: false }))];
+    user = { login: entry.login, name: entry.name };
+    signed = true;
+  };
+  const accountOf = (id: string): LocalAccount => local.accounts.find(item => item.id === id) ?? (() => { throw new ApiRequestError('这个账号已经从列表里删掉了', 404, 'ACCOUNT_NOT_FOUND'); })();
   const find = (id: string): Run => runs.find(run => run.job.id === id) ?? (() => { throw new ApiRequestError('没有这个任务', 404, 'NOT_FOUND'); })();
   const unsupported = async (): Promise<never> => { throw new ApiRequestError('样例数据里没有这一项', 501, 'NOT_IMPLEMENTED'); };
   const copy = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
   const api: EducoderApi = {
-    async login(login, password) {
+    async login(login, password, choice) {
       await sleep(700);
       if (password === 'wrong') throw new ApiRequestError('账号或密码错误', 401, 'AUTH_FAILED');
-      signed = true;
-      return { ...user, login: login || user.login };
+      const known = local.accounts.find(item => item.account === login);
+      signInAs(known ?? { id: String(4567900 + local.accounts.length), name: `新同学${local.accounts.length + 1}`, account: login, login, way: 'password', password: false, session: false, auto: true }, choice);
+      return user;
     },
     async sendPhoneCode() { await sleep(600); },
-    async loginWithPhone(_phone, code) {
+    async loginWithPhone(phone, code, choice) {
       await sleep(700);
       if (code === '000000') throw new ApiRequestError('验证码错误', 401, 'AUTH_FAILED');
-      signed = true;
+      const known = local.accounts.find(item => item.account === phone);
+      signInAs({ ...(known ?? { id: '4567899', name: '示例同学丁', account: phone, login: 'sample-four', password: false, session: false, auto: true }), way: 'sms' }, choice);
       return user;
     },
     async startWechatLogin(): Promise<WechatLoginStart> { await sleep(500); wechatAt = Date.now(); return { status: 'waiting', expiresInSeconds: 120 }; },
-    async pollWechatLogin(): Promise<WechatLoginResult> {
+    async pollWechatLogin(_signal, choice): Promise<WechatLoginResult> {
       await sleep(1500);
       const waited = Date.now() - wechatAt;
-      if (waited > 12_000) { signed = true; return { status: 'succeeded', user }; }
+      if (waited > 12_000) {
+        signInAs({ ...(local.accounts.find(item => item.id === '4567890') ?? local.accounts[0] ?? { id: '4567890', name: '示例同学', account: 'sample-student', login: 'sample-student', password: false, session: false, auto: true }), way: 'wechat' }, choice);
+        return { status: 'succeeded', user };
+      }
       return { status: waited > 7000 ? 'scanned' : 'waiting' };
     },
     async cancelWechatLogin() { await sleep(200); },
     async me() { await sleep(150); return signed ? user : needSignIn(); },
-    async logout() { signed = false; },
+    async logout() {
+      signed = false;
+      local.accounts = local.accounts.map(item => item.current ? { ...item, current: false, auto: false, session: item.password } : item);
+    },
     async courses() { await sleep(400); return scene === 'empty' ? [] : copy(courses); },
     questionBankSummary: unsupported,
     todayServiceSummary: unsupported,
@@ -212,7 +235,6 @@ export function sampleApi(scene: string): EducoderApi {
       if (update.model_base_url !== undefined) local.model = { ...local.model, baseUrl: update.model_base_url };
       if (update.upload_answers !== undefined) local.uploadAnswers = update.upload_answers;
       if (update.first_run_acknowledged !== undefined) local.firstRunAcknowledged = update.first_run_acknowledged;
-      if (update.remember_login !== undefined) local.rememberLogin = update.remember_login;
       if (update.auto_update !== undefined) local.autoUpdate = update.auto_update;
       if (local.background && update.notify !== undefined) local.background.notify = update.notify;
       if (local.background && update.keep_awake !== undefined) local.background.keepAwake = update.keep_awake;
@@ -227,6 +249,28 @@ export function sampleApi(scene: string): EducoderApi {
     },
     async openExternal(url) { console.info('open', url); },
     async resumeLogin(): Promise<ResumeStatus> { await sleep(300); return signed ? 'resumed' : 'none'; },
+    async useAccount(id: string, change: AccountChange = {}) {
+      await sleep(600);
+      const entry = accountOf(id);
+      const password = entry.password && !change.forget_password;
+      if (!entry.session && !password) {
+        signed = false;
+        local.accounts = local.accounts.map(item => ({ ...item, current: false }));
+        throw new ApiRequestError('这个账号需要重新登录', 409, 'SIGN_IN_NEEDED');
+      }
+      signInAs({ ...entry, password, auto: change.auto ?? entry.auto }, { rememberPassword: password, auto: change.auto ?? entry.auto });
+    },
+    async leaveAccount() { signed = false; local.accounts = local.accounts.map(item => ({ ...item, current: false })); },
+    async forgetAccount(id: string) { await sleep(200); local.accounts = local.accounts.filter(item => item.id !== id); return copy(local); },
+    async updateAccount(id: string, change: AccountChange) {
+      await sleep(200);
+      local.accounts = local.accounts.map(item => {
+        if (item.id !== id) return item;
+        const next = { ...item, password: change.forget_password ? false : item.password, auto: change.auto ?? item.auto };
+        return { ...next, session: next.password || next.auto };
+      });
+      return copy(local);
+    },
     async localUpdate(): Promise<LocalUpdate> { return copy(local.update!); },
     async checkUpdate(): Promise<LocalUpdate> {
       await sleep(900);

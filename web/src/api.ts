@@ -9,7 +9,7 @@ import type {
   Homework,
   JobList,
   JobRequest,
-  LocalBackground, LocalSettings, LocalSettingsUpdate, LocalUpdate, LocalUpdateState, ModelTestResult, ResumeStatus,
+  AccountChange, LocalAccount, LocalBackground, LocalSettings, LocalSettingsUpdate, LocalUpdate, LocalUpdateState, ModelTestResult, ResumeStatus, SignInChoice,
   QuestionBankSummary,
   SupportTicket, SupportTicketDetail, TicketCategory, TicketStatus, TicketList, TicketListOptions, TicketCreateRequest, TicketReplyRequest,
   User,
@@ -56,13 +56,27 @@ function normalizeLocalSettings(value: unknown): LocalSettings {
     secretStore: root.secret_store === 'memory' ? 'memory' : 'keychain',
     model: { configured: model.configured === true, keyHint: text(model.key_hint), baseUrl: text(model.base_url) },
     uploadAnswers: root.upload_answers !== false, firstRunAcknowledged: root.first_run_acknowledged === true,
-    rememberLogin: root.remember_login === true,
+    accounts: Array.isArray(root.accounts) ? root.accounts.map(normalizeLocalAccount).filter(account => account.id) : [],
     cloud: { enabled: root.cloud != null, reachable: cloud.reachable !== false, tooOld: cloud.too_old === true, minimumVersion: text(cloud.minimum_version), pending: count(cloud.pending) ?? 0, sent: count(cloud.sent) ?? 0 },
     spending: { taskLimitFen: count(spending.task_limit_fen) ?? 0, monthLimitFen: count(spending.month_limit_fen) ?? 0, monthSpentFen: count(spending.month_spent_fen) ?? null },
     autoUpdate: root.auto_update === true,
     update: root.update == null ? null : normalizeLocalUpdate(root.update),
     background: root.background == null ? null : normalizeLocalBackground(root.background),
   };
+}
+
+function normalizeLocalAccount(value: unknown): LocalAccount {
+  const root = asRecord(value);
+  const way = root.way === 'password' || root.way === 'sms' || root.way === 'wechat' ? root.way : '';
+  return {
+    id: text(root.id), name: text(root.name), account: text(root.account), login: text(root.login), way,
+    password: root.password === true, session: root.session === true, auto: root.auto === true, current: root.current === true,
+  };
+}
+
+/** The desktop client reads what the student chose to keep from these headers of a sign-in. */
+function choiceHeaders(choice?: SignInChoice): Record<string, string> {
+  return choice ? { 'X-Remember-Password': choice.rememberPassword ? '1' : '0', 'X-Auto-Sign-In': choice.auto ? '1' : '0' } : {};
 }
 
 function normalizeLocalBackground(value: unknown): LocalBackground {
@@ -386,11 +400,12 @@ export interface WechatLoginStart { status: 'waiting'; expiresInSeconds: number 
 export type WechatLoginResult = { status: 'waiting' | 'scanned' | 'canceled' | 'expired' } | { status: 'succeeded'; user: User };
 
 export interface EducoderApi {
-  login(login: string, password: string): Promise<User>;
+  /** choice, on the desktop client only, is what to keep with the sign-in. */
+  login(login: string, password: string, choice?: SignInChoice): Promise<User>;
   sendPhoneCode(phone: string): Promise<void>;
-  loginWithPhone(phone: string, code: string): Promise<User>;
+  loginWithPhone(phone: string, code: string, choice?: SignInChoice): Promise<User>;
   startWechatLogin(): Promise<WechatLoginStart>;
-  pollWechatLogin(signal?: AbortSignal): Promise<WechatLoginResult>;
+  pollWechatLogin(signal?: AbortSignal, choice?: SignInChoice): Promise<WechatLoginResult>;
   cancelWechatLogin(): Promise<void>;
   me(): Promise<User>;
   logout(): Promise<void>;
@@ -402,8 +417,19 @@ export interface EducoderApi {
   updateLocalSettings(update: LocalSettingsUpdate): Promise<LocalSettings>;
   testLocalModel(): Promise<ModelTestResult>;
   openExternal(url: string): Promise<void>;
-  /** Desktop client only: sign in again with the sign-in remembered from the last run. */
+  /** Desktop client only: the automatic sign-in of the last account used. */
   resumeLogin(): Promise<ResumeStatus>;
+  /**
+   * Desktop client only: the saved accounts. useAccount signs in with what is
+   * kept for one (an ApiRequestError with code SIGN_IN_NEEDED, SIGN_IN_EXPIRED
+   * or PASSWORD_REFUSED means the student has to sign in, and the window has
+   * left its account); leaveAccount signs the window out keeping what is kept;
+   * forgetAccount and updateAccount change the list.
+   */
+  useAccount(id: string, change?: AccountChange): Promise<void>;
+  leaveAccount(): Promise<void>;
+  forgetAccount(id: string): Promise<LocalSettings>;
+  updateAccount(id: string, change: AccountChange): Promise<LocalSettings>;
   /** Desktop client only: the updater's state, a check now, and a restart into a downloaded update. */
   localUpdate(): Promise<LocalUpdate>;
   checkUpdate(): Promise<LocalUpdate>;
@@ -485,10 +511,11 @@ export class BrowserApi implements EducoderApi {
     return unwrap<T>(payload, response.status, requestId);
   }
 
-  async login(login: string, password: string): Promise<User> {
+  async login(login: string, password: string, choice?: SignInChoice): Promise<User> {
     const payload = await this.request<unknown>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ login: login.trim(), password }),
+      headers: choiceHeaders(choice),
     });
     return normalizeUser(payload);
   }
@@ -500,10 +527,11 @@ export class BrowserApi implements EducoderApi {
     });
   }
 
-  async loginWithPhone(phone: string, code: string): Promise<User> {
+  async loginWithPhone(phone: string, code: string, choice?: SignInChoice): Promise<User> {
     const payload = await this.request<unknown>('/api/auth/sms/login', {
       method: 'POST',
       body: JSON.stringify({ phone: phone.trim(), code }),
+      headers: choiceHeaders(choice),
     });
     return normalizeUser(payload);
   }
@@ -517,8 +545,8 @@ export class BrowserApi implements EducoderApi {
     return { status: 'waiting', expiresInSeconds: expires };
   }
 
-  async pollWechatLogin(signal?: AbortSignal): Promise<WechatLoginResult> {
-    const payload = asRecord(await this.request<unknown>('/api/auth/wechat/poll', { method: 'POST', body: '{}', signal }));
+  async pollWechatLogin(signal?: AbortSignal, choice?: SignInChoice): Promise<WechatLoginResult> {
+    const payload = asRecord(await this.request<unknown>('/api/auth/wechat/poll', { method: 'POST', body: '{}', signal, headers: choiceHeaders(choice) }));
     if (payload.status === 'succeeded' && typeof asRecord(payload.user).login === 'string' && String(asRecord(payload.user).login).trim()) {
       return { status: 'succeeded', user: normalizeUser(payload) };
     }
@@ -578,6 +606,22 @@ export class BrowserApi implements EducoderApi {
   async resumeLogin(): Promise<ResumeStatus> {
     const status = asRecord(await this.request<unknown>('/api/local/resume', { method: 'POST', body: '{}' })).status;
     return status === 'signed_in' || status === 'resumed' || status === 'expired' || status === 'unreachable' ? status : 'none';
+  }
+
+  async useAccount(id: string, change: AccountChange = {}): Promise<void> {
+    await this.request<unknown>('/api/local/accounts/use', { method: 'POST', body: JSON.stringify({ id, ...change }) });
+  }
+
+  async leaveAccount(): Promise<void> {
+    await this.request<unknown>('/api/local/accounts/leave', { method: 'POST', body: '{}' });
+  }
+
+  async forgetAccount(id: string): Promise<LocalSettings> {
+    return normalizeLocalSettings(await this.request<unknown>('/api/local/accounts/forget', { method: 'POST', body: JSON.stringify({ id }) }));
+  }
+
+  async updateAccount(id: string, change: AccountChange): Promise<LocalSettings> {
+    return normalizeLocalSettings(await this.request<unknown>('/api/local/accounts/update', { method: 'POST', body: JSON.stringify({ id, ...change }) }));
   }
 
   async homeworks(courseIdentifier: string): Promise<Homework[]> {

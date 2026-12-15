@@ -22,9 +22,6 @@ type settings struct {
 	// InstallID is the random number of this installation that the cloud
 	// bank's per-installation limits count by (cloudbank.NewInstallID).
 	InstallID string `json:"install_id,omitempty"`
-	// RememberLoginOff stops keeping the sign-in between runs (see login.go),
-	// which is on by default.
-	RememberLoginOff bool `json:"remember_login_off,omitempty"`
 	// TaskSpendLimitFen is the most one job may spend on the model, in fen
 	// (see spending.go); zero is no limit. A file without it gets
 	// defaultTaskSpendLimitFen.

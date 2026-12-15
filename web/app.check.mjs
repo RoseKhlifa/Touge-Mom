@@ -1980,7 +1980,7 @@ await test('desktop client settings page', async t => {
     const resumed = deferred();
     let signedIn = false;
     const page = await app({
-      '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true, remember_login: true })),
+      '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true, accounts: [{ id: '4567890', name: '测试同学', account: 'student01', login: 'student01', way: 'password', password: false, session: true, auto: true, current: false }] })),
       '/api/local/resume': options => { assert.equal(options.method, 'POST'); return resumed.promise; },
       '/api/auth/me': () => signedIn ? ok({ user, platform: { role: 'user', status: 'active' } }) : failure(401, 'AUTH_REQUIRED', 'x'),
     }, { hostname: 'wails.localhost' });
@@ -2170,26 +2170,14 @@ await test('desktop client settings page', async t => {
     const odd = await app({ '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true, model: { configured: true, key_hint: 'sk-…abcd' }, update: { state: 'manual', current: '0.1.203', version: '0.1.210', reason: '这个版本需要从发布页下载安装', release_page: 'javascript:alert(1)' } })) }, { hostname: '127.0.0.1' });
     assert.doesNotMatch(odd.html(), /javascript:/);
   });
-  await t.test('remembering the sign-in is a setting, and needs the system keychain', async () => {
-    const posts = [];
-    let current = localSettings({ first_run_acknowledged: true, remember_login: true });
-    const page = await app({
-      '/api/local/settings': options => {
-        if (options?.method === 'POST') { const body = JSON.parse(options.body); posts.push(body); current = { ...current, remember_login: body.remember_login }; }
-        return ok(current);
-      },
-    }, { hostname: '127.0.0.1' });
+  await t.test('says how the sign-in is kept, and that it is not without the system keychain', async () => {
+    const page = await app({ '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true })) }, { hostname: '127.0.0.1' });
     page.get('[data-nav="settings"]').dispatch('click'); await settle();
-    assert.match(page.html(), /记住登录，下次打开不用重新登录/);
-    assert.match(page.html(), /不保存密码/);
-    const remember = page.get('#local-remember');
-    assert.equal(remember.attributes.checked !== undefined, true);
-    remember.checked = false; remember.dispatch('change'); await settle();
-    assert.deepEqual(posts.at(-1), { remember_login: false });
+    assert.match(page.html(), /下次打开会自动登录/);
+    assert.equal(page.html().includes('local-remember'), false, 'no setting is left for it');
 
-    const bare = await app({ '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true, secret_store: 'memory', remember_login: false })) }, { hostname: '127.0.0.1' });
+    const bare = await app({ '/api/local/settings': () => ok(localSettings({ first_run_acknowledged: true, secret_store: 'memory' })) }, { hostname: '127.0.0.1' });
     bare.get('[data-nav="settings"]').dispatch('click'); await settle();
-    assert.match(bare.html(), /无法记住登录/);
-    assert.equal(bare.get('#local-remember').attributes.disabled !== undefined, true);
+    assert.match(bare.html(), /记不住登录，每次打开都要重新登录/);
   });
 });

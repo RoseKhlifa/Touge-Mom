@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { ReactNode } from 'react';
 import type { AnswerJob, Course, LocalSettings, ModelTestResult, User } from '../../web/src/types';
+import type { HelpTopic } from './help';
 import type { IconName } from './icons';
 
 export type SkinMode = 'light' | 'dark' | 'auto';
@@ -39,6 +40,11 @@ export interface AppState {
   phase: 'starting' | 'signedOut' | 'signedIn';
   /** Why the student has to sign in again, shown on the sign-in card. */
   signInNote: string;
+  /**
+   * The saved account the sign-in card shows first: null for the last one
+   * used, '' for none (登录其他账号), else the account chosen to switch to.
+   */
+  signInPick: string | null;
   user: User | null;
   /** The client's own settings; null when the service has none (a plain browser). */
   local: LocalSettings | null;
@@ -61,7 +67,7 @@ export interface AppState {
   jobDetail: AnswerJob | null;
   layers: Layer[];
   settingsPage: SettingsPage;
-  helpTopic: number;
+  helpTopic: HelpTopic;
   fly: 'model' | 'acct' | null;
   toasts: Toast[];
   courses: Course[];
@@ -98,6 +104,7 @@ const darkQuery = typeof matchMedia === 'function' ? matchMedia('(prefers-color-
 export const useApp = create<AppState>(() => ({
   phase: 'starting',
   signInNote: '',
+  signInPick: null,
   user: null,
   local: null,
   firstRun: 0,
@@ -113,7 +120,7 @@ export const useApp = create<AppState>(() => ({
   jobDetail: null,
   layers: [],
   settingsPage: 'model',
-  helpTopic: 0,
+  helpTopic: 'source',
   fly: null,
   toasts: [],
   courses: [],

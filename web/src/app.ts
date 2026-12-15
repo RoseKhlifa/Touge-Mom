@@ -2110,7 +2110,6 @@ function bindEvents(): void {
       case 'local-clear-key': void saveLocal({ clear_api_key: true }); break;
       case 'local-save-base-url': void saveLocal({ model_base_url: document.querySelector<HTMLInputElement>('#local-base-url')?.value.trim() ?? '' }); break;
       case 'local-upload': if (button instanceof HTMLInputElement) void saveLocal({ upload_answers: button.checked }); break;
-      case 'local-remember': if (button instanceof HTMLInputElement) void saveLocal({ remember_login: button.checked }); break;
       case 'local-auto-update': if (button instanceof HTMLInputElement) void saveLocal({ auto_update: button.checked }); break;
       case 'update-check': void checkUpdate(); break;
       case 'update-apply': void applyUpdate(); break;

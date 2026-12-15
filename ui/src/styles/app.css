@@ -41,7 +41,9 @@
   --check: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M4 13.4c1.7 1.2 3.3 2.9 4.7 5.2.4.6 1.1.6 1.5 0 2.6-5.6 6.2-10.1 11.2-14.2' fill='none' stroke='%23d0141c' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/></svg>");
   --bang: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M12 4.5v10M12 18.2v1.3' fill='none' stroke='%23c26a00' stroke-width='3.2' stroke-linecap='round'/></svg>");
   --font: 'LXGW WenKai', '霞鹜文楷', KaiTi, STKaiti, 'PingFang SC', 'Microsoft YaHei', serif;
-  --mono: 'LXGW WenKai Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  /* The mono face is cut to digits and Latin letters; Chinese in a number's
+     place (a placeholder, a unit) falls back to the page's own 霞鹜文楷. */
+  --mono: 'LXGW WenKai Mono', 'LXGW WenKai', '霞鹜文楷', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   --tb-h: 40px;
   --sb-h: 28px;
   color-scheme: light;
@@ -93,6 +95,8 @@ html, body { margin: 0; height: 100%; background: var(--paper); }
 body { color: var(--ink); font: 14px/1.6 var(--font); -webkit-font-smoothing: antialiased; overflow: hidden; }
 #root { height: 100%; }
 button, input, select, textarea { font: inherit; color: inherit; }
+/* WebView2 adds its own reveal and clear buttons to inputs; the page draws its own. */
+input::-ms-reveal, input::-ms-clear { display: none; }
 button { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--orange); outline-offset: 2px; }
 .i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
@@ -331,6 +335,31 @@ button.sbi:hover { background: var(--hover); color: var(--ink); }
 .pw { position: relative; display: flex; }
 .pw .inp { padding-right: 40px; }
 .pw .ib { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); }
+/* The account box and the accounts that signed in on this computer */
+.combo { position: relative; }
+.combo .inp { padding-right: 40px; }
+.combo > .ib { position: absolute; right: 4px; top: 19px; transform: translateY(-50%); }
+.combo > .ib[aria-expanded="true"] .i { transform: rotate(180deg); }
+.combo-list { position: absolute; z-index: 5; left: 0; right: 0; top: calc(100% + 4px); margin: 0; padding: 4px; list-style: none; max-height: 248px; overflow: auto;
+  background: var(--sheet); border: 1px solid var(--rule-strong); border-radius: 8px; box-shadow: var(--shadow-pop); animation: drop .12s ease-out; }
+.combo-opt { display: grid; grid-template-columns: 26px minmax(0, 1fr) 26px; align-items: center; gap: 10px; padding: 6px 4px 6px 8px; border-radius: 6px; cursor: pointer; }
+.combo-opt.hi { background: var(--hover); }
+.combo-opt .ava { width: 26px; height: 26px; font-size: 12px; }
+.combo-opt[aria-selected="true"] .combo-txt b { color: var(--red-ink); }
+.combo-txt { min-width: 0; display: grid; line-height: 1.35; }
+.combo-txt b { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.combo-txt span { font-size: 12.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.combo-x { width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--ink-3); display: grid; place-items: center; opacity: 0; }
+.combo-opt.hi .combo-x, .combo-x:focus-visible { opacity: 1; }
+.combo-x:hover { background: var(--press); color: var(--red-ink); }
+.combo-x .i { width: 14px; height: 14px; }
+/* 记住密码, 自动登录: the exercise book's red boxes */
+.chks { display: flex; flex-wrap: wrap; gap: 4px 22px; }
+.chk { display: inline-flex; align-items: center; gap: 7px; padding: 2px 0; border: 0; background: none; font-size: 13.5px; color: var(--ink-2); }
+.chk .box { width: 16px; height: 16px; }
+.chk .box.on::after { width: 8px; height: 4.5px; }
+.chk[aria-checked="true"] { color: var(--ink); }
+.chk[disabled] { cursor: default; opacity: .6; }
 .sw { position: relative; width: 38px; height: 22px; flex: none; border: 0; border-radius: 11px; background: var(--rule-strong); transition: background .15s; padding: 0; }
 .sw::after { content: ""; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--knob); box-shadow: 0 1px 2px rgba(0, 0, 0, .25); transition: left .15s; }
 .sw[aria-checked="true"] { background: var(--red); }
@@ -385,6 +414,13 @@ button.sbi:hover { background: var(--hover); color: var(--ink); }
 .fly-item .i { color: var(--ink-2); }
 .fly-item .end { margin-left: auto; color: var(--ink-3); font-size: 12px; }
 .fly-sep { height: 1px; background: var(--rule); margin: 5px 4px; }
+.fly-cap { padding: 4px 10px 2px; font-size: 12px; color: var(--ink-3); letter-spacing: .04em; }
+.fly-acct { height: 44px; }
+.fly-acct .ava { width: 26px; height: 26px; font-size: 12px; }
+.fly-acct-t { min-width: 0; display: grid; line-height: 1.3; }
+.fly-acct-t > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fly-acct-a { font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fly .fly-p .link { margin-left: 4px; }
 
 .toasts { position: fixed; z-index: 70; right: 16px; bottom: calc(var(--sb-h) + 12px); display: grid; justify-items: end; gap: 8px; pointer-events: none; max-width: calc(100vw - 32px); }
 .toast { pointer-events: auto; display: flex; align-items: center; gap: 9px; max-width: 520px; padding: 8px 8px 8px 12px; background: var(--sheet); border: 1px solid var(--rule-strong); border-radius: 8px; box-shadow: var(--shadow-pop); font-size: 14px; animation: toast-in .18s ease-out; }
@@ -509,11 +545,22 @@ kbd { display: inline-block; min-width: 26px; padding: 1px 7px; border: 1px soli
 .ways button.is-on { color: var(--ink); font-weight: 700; background: linear-gradient(176deg, transparent 58%, var(--marker) 58% 86%, transparent 86%); }
 .ways button[disabled] { cursor: default; }
 .fine { margin: 0; font-size: 12.5px; color: var(--ink-3); line-height: 1.7; }
+.fr-left > p.fr-more { font-size: 14px; }
+/* Where answers come from: three numbered steps */
+.src { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.src li { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 10px; align-items: start; font-size: 13.5px; line-height: 1.6; color: var(--ink-2); }
+.src b { color: var(--ink); }
+.src-n { width: 22px; height: 22px; margin-top: 1px; border-radius: 50%; display: grid; place-items: center; border: 1.5px solid var(--red-line); background: var(--sheet); color: var(--red); font: 700 12px/1 var(--mono); }
+.help-art .src { margin: 4px 0 12px; }
+.help-art .src li { font-size: 14.5px; line-height: 1.75; }
+.srcbox { display: grid; gap: 10px; margin: 4px 0 6px; padding: 14px 16px; background: var(--sheet); border: 1px solid var(--rule); border-radius: 8px; }
+.srcbox-h { display: flex; align-items: baseline; justify-content: space-between; font-size: 14.5px; font-weight: 700; }
+.srcbox-h .link { font-size: 13px; font-weight: 400; }
 .codeline { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
 .codeline .btn { height: 38px; }
 /* The three ways keep one height (the QR code's), so the card does not jump
    between tabs; the sign-in button stays at the bottom of it. */
-.way-body { display: flex; flex-direction: column; gap: 14px; min-height: 226px; }
+.way-body { display: flex; flex-direction: column; gap: 14px; min-height: 268px; }
 .way-go { margin-top: auto; }
 .way-body > .qr { flex: 1; align-content: center; }
 .qr { display: grid; justify-items: center; gap: 8px; text-align: center; }
@@ -551,7 +598,7 @@ kbd { display: inline-block; min-width: 26px; padding: 1px 7px; border: 1px soli
   .fr { padding-top: 54px; padding-bottom: 12px; }
   .fr .card { padding-top: 24px; padding-bottom: 16px; gap: 10px; }
   .qr img { width: 140px; height: 140px; }
-  .way-body { min-height: 198px; }
+  .way-body { min-height: 238px; }
 }
 /* A narrow work area puts a homework's level cells under its name. */
 @container main (max-width: 640px) {

@@ -1,5 +1,5 @@
 import { ApiRequestError } from '../../web/src/api';
-import type { User } from '../../web/src/types';
+import type { SignInChoice, User } from '../../web/src/types';
 import { api } from './api';
 
 export type LoginMode = 'password' | 'sms' | 'wechat';
@@ -55,6 +55,8 @@ class WechatLogin {
   error = '';
   /** Changes with each new QR code, so the image is fetched again. */
   image = 0;
+  /** What the client keeps with the sign-in; each poll carries it, since the one that succeeds signs in. */
+  choice: SignInChoice | undefined = undefined;
   private version = 0;
   private listeners = new Set<() => void>();
   private revision = 0;
@@ -154,7 +156,7 @@ class WechatLogin {
     this.controller = controller;
     const watchdog = window.setTimeout(() => controller.abort(), pollTimeoutMs);
     try {
-      const result = await api.pollWechatLogin(controller.signal);
+      const result = await api.pollWechatLogin(controller.signal, this.choice);
       if (controller.signal.aborted || revision !== this.revision) return;
       if (result.status === 'succeeded') {
         this.active = false;

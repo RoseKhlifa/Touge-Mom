@@ -336,8 +336,12 @@ export interface LocalSettings {
   model: { configured: boolean; keyHint: string; baseUrl: string };
   uploadAnswers: boolean;
   firstRunAcknowledged: boolean;
-  /** The Educoder sign-in is kept between runs (needs the system keychain). */
-  rememberLogin: boolean;
+  /**
+   * The accounts that signed in on this computer, the last one used first,
+   * and what is kept for each. Empty without a system keychain, which keeps
+   * nothing.
+   */
+  accounts: LocalAccount[];
   /** The shared answer bank (api.touge.mom) as the client last saw it. */
   cloud: LocalCloudState;
   /** The model's spending limits and this month's spending. */
@@ -352,6 +356,32 @@ export interface LocalSettings {
    * the tray. null where the program does not go on working then.
    */
   background: LocalBackground | null;
+}
+/** An account the desktop client lists on its sign-in page and account menu. */
+export interface LocalAccount {
+  id: string;
+  name: string;
+  /** What the student typed to sign in (a phone number, an email, a student number), or the login. */
+  account: string;
+  login: string;
+  /** How it signed in last. */
+  way: 'password' | 'sms' | 'wechat' | '';
+  /** The password is remembered; the sign-in is kept; it signs in when the program starts. */
+  password: boolean;
+  session: boolean;
+  auto: boolean;
+  /** The window is signed in with it. */
+  current: boolean;
+}
+/** What the student chose to keep with a sign-in on the desktop client. */
+export interface SignInChoice {
+  rememberPassword: boolean;
+  auto: boolean;
+}
+/** A change to what is kept for a saved account. */
+export interface AccountChange {
+  forget_password?: boolean;
+  auto?: boolean;
 }
 export interface LocalBackground {
   notify: boolean;
@@ -391,9 +421,10 @@ export interface LocalSpending {
   monthSpentFen: number | null;
 }
 /**
- * How reopening the remembered sign-in went: nothing remembered, the window
- * signed in already, signed in again, turned down by Educoder (and
- * forgotten), or Educoder could not be asked (kept for another try).
+ * How the automatic sign-in at start went: no account signs in by itself,
+ * the window was signed in already, the last account signed in, Educoder
+ * turned down what was kept for it (forgotten), or Educoder could not be
+ * asked (kept for another try).
  */
 export type ResumeStatus = 'none' | 'signed_in' | 'resumed' | 'expired' | 'unreachable';
 export interface LocalCloudState {
@@ -413,7 +444,6 @@ export interface LocalSettingsUpdate {
   model_base_url?: string;
   upload_answers?: boolean;
   first_run_acknowledged?: boolean;
-  remember_login?: boolean;
   /** Spending limits in fen; 0 is no limit. */
   task_spend_limit_fen?: number;
   month_spend_limit_fen?: number;

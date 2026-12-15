@@ -71,6 +71,13 @@ func (w *window) setCookie(name, value string) {
 	w.cookies[name] = value
 }
 
+// dropCookie forgets a cookie, as when the window leaves its sign-in.
+func (w *window) dropCookie(name string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.cookies, name)
+}
+
 // sameHost reports whether origin is a page on host, under any scheme.
 func sameHost(origin, host string) bool {
 	parsed, err := url.Parse(origin)

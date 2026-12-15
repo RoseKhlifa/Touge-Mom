@@ -154,13 +154,13 @@ function UpdateDialog() {
 
 function HelpDialog() {
   const topic = useApp(state => state.helpTopic);
-  const [title, body] = helpTopics[topic] ?? helpTopics[0];
+  const [, title, body] = helpTopics.find(([name]) => name === topic) ?? helpTopics[0];
   return (
     <div className="dlg help" role="dialog" aria-modal="true" aria-label="帮助">
       <div className="dlg-h"><span className="dlg-ico"><Icon name="help" /></span><span className="dlg-t">帮助</span><button type="button" className="ib sm" aria-label="关闭" onClick={closeLayer}><Icon name="x" /></button></div>
       <div className="dlg-b">
         <nav className="help-nav" aria-label="问题">
-          {helpTopics.map(([name], index) => <button key={name} type="button" className={index === topic ? 'is-on' : ''} onClick={() => useApp.setState({ helpTopic: index })}>{name}</button>)}
+          {helpTopics.map(([name, label]) => <button key={name} type="button" className={name === topic ? 'is-on' : ''} onClick={() => useApp.setState({ helpTopic: name })}>{label}</button>)}
         </nav>
         <article className="help-art" key={topic}><h4>{title}</h4>{body}</article>
       </div>

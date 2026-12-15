@@ -2,12 +2,14 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { limitValue, modelTestText, parseYuan, spendingText, updateText, yuan } from '../../../web/src/local';
 import { links } from '../api';
-import { askLogout, checkUpdate, closeLayer, confirm, openExternal, openHelp, openUpdate, saveLocal, setSkin, testModel, toast } from '../actions';
+import { addAccount, askLogout, changeAccount, checkUpdate, closeLayer, confirm, forgetAccount, openExternal, openHelp, openUpdate, saveLocal, setSkin, switchAccount, testModel, toast } from '../actions';
 import { shell } from '../env';
 import { beijing, clockOf, cloudState, providerName } from '../format';
 import { Icon, type IconName } from '../icons';
+import type { LocalAccount } from '../../../web/src/types';
 import { useApp, type SettingsPage } from '../store';
 import { Card, Seg, Spinner, Switch, tip } from './bits';
+import { SourceList } from './Source';
 import logo from '../../../web/assets/brand-logo.png';
 
 const pages: [SettingsPage, string, IconName, boolean][] = [
@@ -39,8 +41,8 @@ function ModelPage() {
   };
   const clearKey = (): void => confirm({
     icon: 'key', title: '清除模型 key？', warn: true, confirm: '清除',
-    lead: '这台电脑上保存的 key 会删掉。云端题库里没有答案的关会停下，等你再填一个。',
-    run: () => void saveLocal({ clear_api_key: true }, 'key 已经从这台电脑上删掉了。'),
+    lead: '清除以后，云端题库里没有答案的关会先放着，等你再填一个 key。',
+    run: () => void saveLocal({ clear_api_key: true }, 'key 已经清除了。'),
   });
   const saveUrl = async (value: string): Promise<void> => {
     if (await saveLocal({ model_base_url: value.trim() }, value.trim() ? '接口地址已经保存。' : '已经换回 DeepSeek 官方接口。')) setUrlOpen(false);
@@ -48,10 +50,14 @@ function ModelPage() {
   const lastTest = testing ? '正在测试…' : test ? `上次测试：${modelTestText(test)}（${clockOf(new Date(testAt).toISOString())}）` : configured ? '还没测试过' : '先填好 key';
   return (
     <>
+      <div className="srcbox">
+        <div className="srcbox-h"><span>答案从哪来</span><button type="button" className="link" onClick={() => openHelp('source')}>详细说明</button></div>
+        <SourceList />
+      </div>
       <Sub>API key</Sub>
       <div className="cards">
         <Card icon="key" title="模型 API key" tone={configured ? 'ok' : 'warn'}
-          desc={configured ? <>已填写 <span className="num">{local.model.keyHint}</span> · {memory ? '这台电脑没有可用的系统钥匙串，关掉程序以后要重新填' : '存在系统钥匙串里，不会发给头歌妈妈的服务器'}</> : '还没填写。云端题库里没有答案的关要用它来做'}>
+          desc={configured ? <>已填写 <span className="num">{local.model.keyHint}</span>{memory ? ' · 这台电脑记不住 key，关掉程序以后要重新填' : ''}</> : '还没填写。云端题库里没有答案的关要用它请 AI 来做'}>
           {configured ? <><button type="button" className="btn sm" onClick={() => setEditing(value => !value)}>{editing ? '取消' : '更换'}</button><button type="button" className="btn sm ghost" disabled={saving} onClick={clearKey}>清除</button></> : null}
         </Card>
         {!configured || editing ? (
@@ -83,7 +89,7 @@ function ModelPage() {
           </Card>
         ) : null}
         <Card icon="help" title="怎么申请 DeepSeek key" desc="注册、充值、创建 key 的步骤">
-          <button type="button" className="btn sm" onClick={() => openHelp(1)}>看步骤</button>
+          <button type="button" className="btn sm" onClick={() => openHelp('key')}>看步骤</button>
           <button type="button" className="btn sm ghost" onClick={() => openExternal(links.deepseek)}>DeepSeek 平台<Icon name="external" /></button>
         </Card>
       </div>
@@ -139,7 +145,7 @@ function CloudPage() {
     <>
       <div className="cards">
         <Card icon="cloud" title={cloud.title} tone={cloud.warn ? 'warn' : 'ok'} desc={cloud.detail} />
-        <Card icon="shield" title="匿名分享正式评测的结果" desc="只分享题目、答案和评测结果，不含账号、姓名和课堂信息；代码里出现你的姓名或登录名时不分享">
+        <Card icon="shield" title="匿名分享正式评测的结果" desc="只分享题目、答案和评测结果，不带账号、姓名和班级；代码里写了你的名字时不分享">
           <Switch checked={local.uploadAnswers} label="匿名分享正式评测的结果" disabled={saving || !c.enabled}
             onChange={value => void saveLocal({ upload_answers: value }, value ? '已打开匿名分享。' : '已关闭分享，仍然可以查云端题库。')} />
         </Card>
@@ -147,7 +153,7 @@ function CloudPage() {
           <Card icon="history" title="已经分享" desc={<>这次打开以来 <span className="num">{c.sent}</span> 份{c.pending ? <>，还有 <span className="num">{c.pending}</span> 份等着送出</> : c.sent ? '，都已经送到' : ''}</>} />
         ) : null}
       </div>
-      <p className="legal">分享的结果帮后来做同一关的同学少花钱。关掉分享以后，仍然可以查云端题库。</p>
+      <p className="legal">分享的结果帮后来做同一关的同学少花钱。关掉分享以后，照样能查云端题库。<button type="button" className="link" onClick={() => openHelp('source')}>答案从哪来</button></p>
     </>
   );
 }
@@ -155,18 +161,47 @@ function CloudPage() {
 function AccountPage() {
   const { local, saving, user } = useApp(useShallow(state => ({ local: state.local!, saving: state.saving, user: state.user })));
   const memory = local.secretStore === 'memory';
+  const mine = local.accounts.find(account => account.current);
+  const others = local.accounts.filter(account => !account.current);
+  const kept = (account: LocalAccount): string => [account.password ? '记住了密码' : '', account.auto ? '自动登录' : ''].filter(Boolean).join(' · ');
   return (
-    <div className="cards">
-      <Card icon="user" title="头歌账号" desc={user ? `${user.name}${user.login && user.login !== user.name ? ` · ${user.login}` : ''}` : '还没登录'}>
-        <button type="button" className="btn sm" onClick={() => openExternal(links.educoder)}>打开头歌<Icon name="external" /></button>
-        {user ? <button type="button" className="btn sm" onClick={askLogout}>退出登录</button> : null}
-      </Card>
-      <Card icon="lock" title="记住登录"
-        desc={memory ? '这台电脑没有可用的系统钥匙串，记不住登录，每次打开都要重新登录' : '下次打开不用重新登录。只保存登录状态，不保存密码；在别人也用的电脑上请关掉'}>
-        <Switch checked={local.rememberLogin} label="记住登录" disabled={saving || memory}
-          onChange={value => void saveLocal({ remember_login: value }, value ? '下次打开会自动登录。' : '已关掉记住登录，保存的登录状态删掉了。')} />
-      </Card>
-    </div>
+    <>
+      {memory ? <div className="warnline" role="status"><Icon name="bang" /><span>这台电脑记不住账号和密码，每次打开都要重新登录。</span></div> : null}
+      <Sub>当前账号</Sub>
+      <div className="cards">
+        <Card icon="user" title={user ? user.name : '还没登录'} desc={user ? (mine?.account || user.login) : undefined}>
+          <button type="button" className="btn sm" onClick={() => openExternal(links.educoder)}>打开头歌<Icon name="external" /></button>
+          {user ? <button type="button" className="btn sm" onClick={askLogout}>退出登录</button> : null}
+        </Card>
+        {mine ? (
+          <>
+            <Card icon="restart" title="自动登录" desc="打开头歌妈妈时，自动登录这个账号">
+              <Switch checked={mine.auto} label="自动登录" disabled={saving}
+                onChange={value => void changeAccount(mine, { auto: value }, value ? '打开头歌妈妈时会自动登录这个账号。' : '不再自动登录这个账号。')} />
+            </Card>
+            <Card icon="lock" title="记住密码"
+              desc={mine.password ? '已经记住。在账号列表里点一下就能登录' : mine.way === 'password' ? '没有记住。下次用密码登录时，勾上“记住密码”' : '用密码登录时，勾上“记住密码”就能记住'}>
+              {mine.password ? <button type="button" className="btn sm" disabled={saving} onClick={() => void changeAccount(mine, { forget_password: true }, '已经忘掉这个账号的密码。')}>忘掉密码</button> : null}
+            </Card>
+          </>
+        ) : null}
+      </div>
+      {others.length ? (
+        <>
+          <Sub>这台电脑上登录过的其他账号</Sub>
+          <div className="cards">
+            {others.map(account => (
+              <Card key={account.id} icon="user" title={account.name} desc={[account.account, kept(account)].filter(Boolean).join(' · ')}>
+                <button type="button" className="btn sm" onClick={() => void switchAccount(account.id)}>切换</button>
+                <button type="button" className="btn sm ghost" onClick={() => void forgetAccount(account)}>删除</button>
+              </Card>
+            ))}
+          </div>
+        </>
+      ) : null}
+      {user && !memory ? <p className="legal">要登录另一个账号，点右上角的名字，选“登录其他账号”。<button type="button" className="link" onClick={addAccount}>现在就去</button></p> : null}
+      {!memory ? <p className="legal">在别人也用的电脑上，别勾“记住密码”和“自动登录”；用完退出登录，再把账号从列表里删掉。</p> : null}
+    </>
   );
 }
 
@@ -276,7 +311,6 @@ export function SettingsDialog() {
             <Icon name={icon} />{label}
           </button>
         ))}
-        <p className="nav-foot">{local ? '设置只保存在这台电脑上。' : '外观的选择只保存在这个浏览器里。'}</p>
       </nav>
       <div className="set-main">
         <div className="set-top"><h3>{current[1]}</h3><button type="button" className="ib sm" aria-label="关闭设置" onClick={closeLayer} {...tip('关闭', 'Esc')}><Icon name="x" /></button></div>

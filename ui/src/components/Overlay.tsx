@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { yuan } from '../../../web/src/local';
 import { links } from '../api';
-import { askLogout, dismissToast, openExternal, openHelp, openSettings, testModel } from '../actions';
+import { addAccount, askLogout, dismissToast, openExternal, openHelp, openSettings, switchAccount, testModel } from '../actions';
 import { balanceText, clockOf, initial, providerName } from '../format';
 import { Icon } from '../icons';
 import { useApp } from '../store';
@@ -43,9 +43,10 @@ export function Flyout() {
       return (
         <div className="fly" ref={box} role="dialog" aria-label="模型" style={place}>
           <div className="fly-h"><span className="mk warn"><Icon name="bang" /></span>还没设置模型</div>
-          <p className="fly-p">云端题库里有答案的关照常做；没有答案的关，要用你自己的模型 key 来做。推荐 DeepSeek。</p>
+          <p className="fly-p">做题先查云端题库，题库里有答案的关照常做；没有答案的关，要用你自己的模型 key 请 AI 来做。推荐 DeepSeek。</p>
           <div className="fly-foot">
-            <button type="button" className="btn sm" onClick={close(() => openHelp(1))}>怎么申请</button>
+            <button type="button" className="btn sm ghost" onClick={close(() => openHelp('source'))}>答案从哪来</button>
+            <button type="button" className="btn sm" onClick={close(() => openHelp('key'))}>怎么申请</button>
             <button type="button" className="btn sm red" onClick={close(() => openSettings('model'))}>去设置</button>
           </div>
         </div>
@@ -60,6 +61,7 @@ export function Flyout() {
           {testing ? <span className="mk busy" /> : test && !test.ok && test.error !== 'unsupported' ? <span className="mk warn"><Icon name="bang" /></span> : <span className="mk ok"><Icon name="tick" /></span>}
           {providerName(local.model.baseUrl)}<span className="tag" style={{ marginLeft: 'auto' }}>{state}</span>
         </div>
+        <p className="fly-p">云端题库里没有答案的关，才用这个 key 请 AI 来做。<button type="button" className="link" onClick={close(() => openHelp('source'))}>答案从哪来</button></p>
         <dl className="fly-kv">
           <dt>API key</dt><dd className="num">{local.model.keyHint}</dd>
           <dt>余额</dt><dd>{balance ? <><span className="num">{balance.replace(/ 元$/, '')}</span>{balance.endsWith(' 元') ? ' 元' : ''} · <span className="muted">{clockOf(new Date(testAt).toISOString())} 查询</span></> : <span className="muted">—</span>}</dd>
@@ -74,12 +76,29 @@ export function Flyout() {
     );
   }
   if (fly === 'acct' && user) {
+    const accounts = local?.accounts ?? [];
+    const mine = accounts.find(account => account.current);
+    const others = accounts.filter(account => !account.current);
     return (
-      <div className="fly" ref={box} role="menu" aria-label="账号" style={{ ...place, minWidth: 236 }}>
-        <div className="fly-h"><span className="ava">{initial(user.name)}</span><span>{user.name}<span className="sub">头歌账号{user.login && user.login !== user.name ? ` · ${user.login}` : ''}</span></span></div>
+      <div className="fly" ref={box} role="menu" aria-label="账号" style={{ ...place, minWidth: 260 }}>
+        <div className="fly-h"><span className="ava">{initial(user.name)}</span><span>{user.name}<span className="sub">{mine?.account || user.login || '头歌账号'}</span></span></div>
+        {local ? (
+          <>
+            <div className="fly-sep" />
+            {others.length ? <div className="fly-cap">切换账号</div> : null}
+            {others.map(account => (
+              <button key={account.id} type="button" className="fly-item fly-acct" role="menuitem" onClick={close(() => void switchAccount(account.id))}>
+                <span className="ava">{initial(account.name)}</span>
+                <span className="fly-acct-t"><span>{account.name}</span><span className="fly-acct-a">{account.account}</span></span>
+                {account.password || account.session ? null : <span className="end">{account.way === 'password' ? '要输密码' : '要重新登录'}</span>}
+              </button>
+            ))}
+            <button type="button" className="fly-item" role="menuitem" onClick={close(addAccount)}><Icon name="user" />登录其他账号</button>
+          </>
+        ) : null}
         <div className="fly-sep" />
         <button type="button" className="fly-item" role="menuitem" onClick={close(() => openExternal(links.educoder))}><Icon name="external" />打开头歌网站</button>
-        {local ? <button type="button" className="fly-item" role="menuitem" onClick={close(() => openSettings('account'))}><Icon name="lock" />记住登录<span className="end">{local.rememberLogin ? '开' : '关'}</span></button> : null}
+        {local ? <button type="button" className="fly-item" role="menuitem" onClick={close(() => openSettings('account'))}><Icon name="lock" />记住密码和自动登录…</button> : null}
         <div className="fly-sep" />
         <button type="button" className="fly-item" role="menuitem" onClick={close(askLogout)}><Icon name="out" />退出登录</button>
       </div>

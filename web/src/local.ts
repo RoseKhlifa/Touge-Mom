@@ -182,10 +182,9 @@ export function renderLocalSettings(s: LocalSettings, ui: LocalSettingsUi): stri
   </section>
   <section class="card local-settings" aria-labelledby="local-login-title">
     <h2 id="local-login-title">登录</h2>
-    <label class="local-check"><input type="checkbox" id="local-remember" data-action="local-remember" ${s.rememberLogin ? 'checked' : ''} ${ui.saving || s.secretStore === 'memory' ? 'disabled' : ''}><span>记住登录，下次打开不用重新登录</span></label>
     <p class="subtext">${s.secretStore === 'memory'
-      ? '这台电脑没有可用的系统钥匙串，无法记住登录，每次打开都要重新登录。'
-      : '只保存头歌的登录状态，不保存密码；它加密存在这台电脑上，解密用的钥匙在系统钥匙串里。退出登录或关掉这一项会马上删除。在别人也用的电脑上，请关掉这一项。'}</p>
+      ? '这台电脑没有可用的系统钥匙串，记不住登录，每次打开都要重新登录。'
+      : '登录以后，下次打开会自动登录；点右上角的退出登录，下次就要重新登录。'}</p>
   </section>
   <section class="card local-settings" aria-labelledby="local-share-title">
     <h2 id="local-share-title">云端题库</h2>

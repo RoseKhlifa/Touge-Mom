@@ -2,11 +2,11 @@ import { useEffect, useState, type MouseEvent } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { modelTestText } from '../../../web/src/local';
 import { pendingJob, serviceJob } from '../../../web/src/jobs';
-import { openHelp, openSettings, setTab, toggleFly } from '../actions';
+import { openHelp, openSettings, setSkin, setTab, toggleFly } from '../actions';
 import { inClient, modKey, shell, watchMaximised, windowControl } from '../env';
 import { balanceText, initial, providerName } from '../format';
 import { Icon } from '../icons';
-import { useApp } from '../store';
+import { skinOf, useApp } from '../store';
 import { tip } from './bits';
 import logo from '../../../web/assets/brand-logo.png';
 
@@ -28,6 +28,17 @@ function ModelPill() {
   return (
     <button type="button" className="pill" data-fly="model" aria-haspopup="dialog" onClick={() => toggleFly('model')} {...tip(`模型 · ${name}`, detail)}>
       {mark}{name}{balance ? <span className="meta">余额 <span className="num">{balance.replace(/ 元$/, '')}</span>{balance.endsWith(' 元') ? ' 元' : ''}</span> : null}<Icon name="down" />
+    </button>
+  );
+}
+
+/** SkinButton turns the window light or dark; 设置 → 外观 also offers to follow the system. */
+function SkinButton() {
+  const dark = useApp(state => skinOf(state) === 'dark');
+  const label = dark ? '换成浅色' : '换成深色';
+  return (
+    <button type="button" className="ib" aria-label={label} onClick={() => setSkin(dark ? 'light' : 'dark')} {...tip(label, '设置 → 外观里可以选跟随系统')}>
+      <Icon name={dark ? 'sun' : 'moon'} />
     </button>
   );
 }
@@ -76,6 +87,7 @@ export function TitleBar() {
       </div>
       <div className="tb-right">
         {signed ? <ModelPill /> : null}
+        <SkinButton />
         <button type="button" className="ib" aria-label="帮助" onClick={() => openHelp()} {...tip('帮助', '常见问题和快捷键 · F1')}><Icon name="help" /></button>
         <button type="button" className="ib" aria-label="设置" onClick={() => openSettings()} {...tip('设置', `${modKey}+,`)}><Icon name="gear" /></button>
         {signed && user ? (
