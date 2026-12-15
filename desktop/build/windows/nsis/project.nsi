@@ -124,8 +124,10 @@ Section "uninstall"
     !insertmacro wails.deleteUninstaller
     RMDir $INSTDIR
 
-    ## The window's browser cache (desktop/main.go webViewDataPath).
+    ## The window's browser cache and an unfinished update download
+    ## (desktop/main.go webViewDataPath and updateCacheDir).
     RMDir /r "$LOCALAPPDATA\TougeMom\WebView2"
+    RMDir /r "$LOCALAPPDATA\TougeMom\update-download"
     RMDir "$LOCALAPPDATA\TougeMom"
 
     ## What system notifications registered for the program (Wails'

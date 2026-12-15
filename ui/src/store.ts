@@ -33,6 +33,8 @@ export interface Toast {
   text: string;
   kind: 'ok' | 'warn' | 'info';
   action?: { label: string; run: () => void };
+  /** A later note with the same tag replaces this one. */
+  tag?: string;
 }
 
 export interface AppState {

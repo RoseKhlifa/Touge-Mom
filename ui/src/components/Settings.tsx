@@ -248,8 +248,9 @@ function AboutPage() {
   const update = local?.update ?? null;
   const version = local?.version || document.querySelector<HTMLMetaElement>('meta[name="app-version"]')?.content || '';
   const line = update ? updateText(update) : null;
-  const working = update?.state === 'checking' || update?.state === 'downloading';
-  const fresh = update && (update.state === 'ready' || update.state === 'manual');
+  const working = update?.state === 'checking';
+  const fresh = update && (update.state === 'available' || update.state === 'downloading' || update.state === 'ready' || update.state === 'manual');
+  const percent = update && update.total > 0 ? Math.min(100, Math.floor(update.written * 100 / update.total)) : 0;
   const copy = (text: string): void => {
     void navigator.clipboard?.writeText(text).then(() => toast('已经复制。'), () => toast('没能复制，请手动选中复制。', 'warn'));
   };
@@ -262,17 +263,17 @@ function AboutPage() {
           <div className="ver"><span className="num">v{version}</span>{line ? <> · {line.text.replace(/。$/, '')}</> : null}</div>
         </div>
         <div className="acts">
-          {fresh ? <button type="button" className="btn sm red" onClick={openUpdate}><Icon name="download" />查看更新</button>
-            : update && update.state !== 'off' ? <button type="button" className="btn sm" disabled={working} onClick={() => void checkUpdate()}>{working ? <><Spinner />{update.state === 'checking' ? '正在检查' : '正在下载'}</> : <><Icon name="refresh" />检查更新</>}</button>
+          {fresh ? <button type="button" className="btn sm red" onClick={openUpdate}><Icon name="download" />{update.state === 'downloading' ? `正在下载 ${percent}%` : update.state === 'ready' ? '安装更新' : '查看更新'}</button>
+            : update && update.state !== 'off' ? <button type="button" className="btn sm" disabled={working} onClick={() => void checkUpdate()}>{working ? <><Spinner />正在检查</> : <><Icon name="refresh" />检查更新</>}</button>
               : <button type="button" className="btn sm" onClick={() => openExternal(links.releases)}><Icon name="download" />去发布页</button>}
           <button type="button" className="btn sm" onClick={() => openExternal(links.releases)} {...tip('版本历史', '每个版本改了什么，在 GitHub 的发布页')}><Icon name="history" />版本历史</button>
         </div>
       </div>
       {update && update.state !== 'off' ? (
         <div className="cards" style={{ marginTop: 12 }}>
-          <Card icon="download" title="自动下载新版本" desc="下载好以后点“重启并更新”才会安装；安装前核对发布签名，对不上的不装">
-            <Switch checked={Boolean(local?.autoUpdate)} label="自动下载新版本" disabled={saving}
-              onChange={value => void saveLocal({ auto_update: value }, value ? '会自动下载新版本。' : '不再自动下载，可以手动检查更新。')} />
+          <Card icon="download" title="自动检查更新" desc="打开程序时检查一次，之后每小时一次。有新版本会告诉你，点“立即更新”才下载；安装前核对发布签名，对不上的不装">
+            <Switch checked={Boolean(local?.autoUpdate)} label="自动检查更新" disabled={saving}
+              onChange={value => void saveLocal({ auto_update: value }, value ? '会自动检查更新。' : '不再自动检查，可以在这里手动检查更新。')} />
           </Card>
         </div>
       ) : null}

@@ -3,7 +3,8 @@ import { useShallow } from 'zustand/react/shallow';
 import { pendingJob, serviceJob } from '../../../web/src/jobs';
 import { releasesPage } from '../../../web/src/local';
 import { links } from '../api';
-import { applyUpdate, closeLayer, openExternal, skipVersion, updateHolds, updateLater } from '../actions';
+import { applyUpdate, cancelUpdate, checkUpdate, closeLayer, downloadUpdate, openExternal, skipVersion, updateHolds, updateInBackground, updateLater } from '../actions';
+import { dateOf, megabytes } from '../format';
 import { helpTopics } from '../help';
 import { Icon, type IconName } from '../icons';
 import { useApp, type Confirm, type Layer } from '../store';
@@ -102,52 +103,75 @@ export function ReleaseNotes({ text }: { text: string }) {
 
 // ------------------------------------------------------------------ dialogs
 
+/**
+ * The update window: what a check found, its download with a progress bar,
+ * and the restart into it, the way the student moves through them; an
+ * update the program cannot install itself points to the release page.
+ */
 function UpdateDialog() {
   const { local, restarting, running } = useApp(useShallow(state => ({
     local: state.local, restarting: state.restarting, running: state.jobs.some(job => serviceJob(job) && pendingJob(job)),
   })));
   const update = local?.update;
   if (!update) return null;
-  const ready = update.state === 'ready';
-  const manual = update.state === 'manual';
-  const failed = update.state === 'error';
+  const { state } = update;
+  const failedDownload = state === 'error' && update.stage === 'download';
+  const found = Boolean(update.version) && (state === 'available' || state === 'manual' || state === 'downloading' || state === 'ready' || failedDownload);
+  const busy = restarting || update.restarting;
   const holds = updateHolds(update);
   const page = update.releasePage || releasesPage;
   const percent = update.total > 0 ? Math.min(100, Math.floor(update.written * 100 / update.total)) : 0;
-  const now = ready ? '新版本已经下载好，重启一下就能用。'
-    : manual ? `这里没法自动更新：${update.reason}。请到发布页下载安装包。`
-      : failed ? `${(update.reason || '更新出了问题，稍后会自动再试').replace(/。$/, '')}。也可以到发布页下载安装包。`
-        : update.state === 'downloading' ? '正在下载新版本……'
-          : update.state === 'checking' ? '正在检查更新……'
-            : update.state === 'idle' ? '还没检查过更新。' : '已经是最新版本。';
-  const foot = restarting ? null : (
-    <>
-      {ready ? <button type="button" className="btn red" onClick={() => void applyUpdate()}><Icon name="restart" />重启并更新</button> : null}
-      {manual || failed ? <button type="button" className="btn red" onClick={() => openExternal(page)}><Icon name="external" />去发布页下载</button> : null}
-      {(ready || manual) && !update.required ? <button type="button" className="btn" onClick={skipVersion}>跳过此版本</button> : null}
-      {holds ? null : <button type="button" className="btn" onClick={ready || manual ? updateLater : closeLayer}>{ready || manual ? '稍后' : '关闭'}</button>}
-    </>
-  );
+  const current = update.current || local?.version || '';
+  const meta = [update.published ? `发布于 ${dateOf(update.published)}` : '', state !== 'manual' && update.total > 0 ? `安装包 ${megabytes(update.total)}` : ''].filter(Boolean).join(' · ');
+  const lead = busy ? '新版本已经下载好。'
+    : state === 'available' ? '新版本已可用。'
+      : state === 'downloading' ? '正在下载新版本。'
+        : state === 'ready' ? (update.reason ? `${update.reason.replace(/。$/, '')}。` : '更新已下载完成，重启一下就能用。')
+          : state === 'manual' ? `这里没法自动更新：${update.reason}。请到发布页下载安装包。`
+            : state === 'error' ? `${(update.reason || '更新出了问题，请稍后再试').replace(/。$/, '')}。`
+              : state === 'checking' ? ''
+                : state === 'idle' ? '还没检查过更新。' : '已经是最新版本。';
+  const cancel = holds ? null : <button type="button" className="btn" onClick={closeLayer}>取消</button>;
+  const skip = update.required ? null : <button type="button" className="btn" onClick={skipVersion}>跳过此版本</button>;
+  const toPage = (main: boolean): ReactNode => <button type="button" className={main ? 'btn red' : 'btn'} onClick={() => openExternal(page)}><Icon name="external" />前往下载</button>;
+  const foot = busy ? null
+    : state === 'available' ? <><button type="button" className="btn red" onClick={() => void downloadUpdate()}><Icon name="download" />立即更新</button>{skip}{cancel}</>
+      : state === 'downloading' ? <><button type="button" className="btn" onClick={() => void cancelUpdate()}>取消下载</button>{holds ? null : <button type="button" className="btn" onClick={updateInBackground}>后台下载</button>}</>
+        : state === 'ready' ? <><button type="button" className="btn red" onClick={() => void applyUpdate()}><Icon name="restart" />立即安装并重启</button>{holds ? null : <button type="button" className="btn" onClick={updateLater}>稍后</button>}</>
+          : failedDownload ? <><button type="button" className="btn red" onClick={() => void downloadUpdate()}><Icon name="refresh" />重试</button>{toPage(false)}{cancel}</>
+            : state === 'manual' ? <>{toPage(true)}{skip}{cancel}</>
+              : state === 'error' ? <><button type="button" className="btn red" onClick={() => void checkUpdate()}><Icon name="refresh" />重试</button><button type="button" className="btn" onClick={closeLayer}>取消</button></>
+                : <button type="button" className="btn" onClick={closeLayer}>关闭</button>;
   return (
-    <DialogShell className="upd" title={update.required ? '需要更新' : '有新版本'} icon="download" warn={update.required} noClose={restarting || holds} foot={foot}>
+    <DialogShell className="upd" title={update.required ? '需要更新' : found ? '发现新版本' : '检查更新'} icon="download" warn={update.required} noClose={busy || holds} foot={foot}>
       <div className="upd-id">
         <div className="upd-top">
-          <span className="upd-ver num">v{update.version || local?.version}</span>
+          <span className="upd-ver num">v{found ? update.version : current}</span>
           {update.required ? <span className="tag red">这个版本太旧了，需要更新后才能继续用</span> : null}
         </div>
-        <p className="upd-now">当前版本 <span className="num">v{update.current || local?.version}</span>，{now}</p>
-        {update.state === 'downloading' && update.total > 0 ? (
-          <div className="prog"><div className="prog-bar"><i style={{ width: `${percent}%` }} /></div><span className="num">{percent}%</span></div>
+        {lead ? <p className="upd-now">{found ? <>当前版本 <span className="num">v{current}</span>，</> : null}{lead}</p> : null}
+        {found && meta ? <p className="upd-meta">{meta}</p> : null}
+        {state === 'checking' ? <div className="upd-wait"><Spinner />正在检查更新……</div> : null}
+        {state === 'downloading' ? (
+          <div className="prog" role="progressbar" aria-label="下载进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+            <div className="prog-h"><span>正在下载更新…</span><span className="num">{percent}%</span></div>
+            <div className="prog-bar"><i style={{ width: `${percent}%` }} /></div>
+            <span className="prog-n"><span className="num">{megabytes(update.written)} / {megabytes(update.total)}</span> · 关掉这个窗口也会在后台接着下载</span>
+          </div>
         ) : null}
       </div>
-      <div className="upd-sec-h">
-        <span>更新内容</span>
-        <button type="button" className="link" onClick={() => openExternal(page)}>发布页<Icon name="external" /></button>
-      </div>
-      <div className="notes-box">{update.notes.trim() ? <ReleaseNotes text={update.notes} /> : <p className="rn-lead">这个版本没有写更新说明，可以到发布页看。</p>}</div>
-      {restarting
-        ? <div className="upd-note ok"><Spinner /><div>正在重启到新版本……</div></div>
-        : running && ready ? <div className="upd-note"><Icon name="info" /><div>有作业正在做。重启只要几秒，没做完的作业会在重启后接着做。</div></div> : null}
+      {found ? (
+        <>
+          <div className="upd-sec-h">
+            <span>更新内容</span>
+            <button type="button" className="link" onClick={() => openExternal(page)}>发布页<Icon name="external" /></button>
+          </div>
+          <div className="notes-box">{update.notes.trim() ? <ReleaseNotes text={update.notes} /> : <p className="rn-lead">这个版本没有写更新说明，可以到发布页看。</p>}</div>
+        </>
+      ) : null}
+      {busy
+        ? <div className="upd-note ok"><Spinner /><div>正在安装更新，头歌妈妈马上会关掉并重新打开……</div></div>
+        : running && state === 'ready' ? <div className="upd-note"><Icon name="info" /><div>有作业正在做。重启只要几秒，没做完的作业会在重启后接着做。</div></div> : null}
     </DialogShell>
   );
 }

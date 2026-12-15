@@ -84,15 +84,18 @@ function normalizeLocalBackground(value: unknown): LocalBackground {
   return { notify: root.notify !== false, keepAwake: root.keep_awake !== false, closeToTray: root.close_to_tray !== false, noticesOff: root.notices_off === true };
 }
 
-const updateStates: readonly LocalUpdateState[] = ['off', 'idle', 'checking', 'up_to_date', 'downloading', 'ready', 'manual', 'error'];
+const updateStates: readonly LocalUpdateState[] = ['off', 'idle', 'checking', 'up_to_date', 'available', 'downloading', 'ready', 'manual', 'error'];
 export function normalizeLocalUpdate(value: unknown): LocalUpdate {
   const root = asRecord(value), result = root.result == null ? null : asRecord(root.result);
   const page = text(root.release_page);
+  const stage = root.stage === 'check' || root.stage === 'download' ? root.stage : '';
+  const origin = root.origin === 'start' || root.origin === 'hourly' || root.origin === 'manual' ? root.origin : '';
   return {
     state: updateStates.find(state => state === root.state) ?? 'off',
     current: text(root.current), version: text(root.version), notes: text(root.notes),
-    releasePage: page.startsWith('https://') ? page : '', required: root.required === true,
-    written: count(root.written) ?? 0, total: count(root.total) ?? 0, reason: text(root.reason),
+    releasePage: page.startsWith('https://') ? page : '', published: text(root.published), required: root.required === true,
+    written: count(root.written) ?? 0, total: count(root.total) ?? 0, reason: text(root.reason), stage,
+    check: count(root.check) ?? 0, origin, restarting: root.restarting === true,
     result: result ? { ok: result.ok === true, version: text(result.version), from: text(result.from) } : null,
   };
 }
@@ -430,9 +433,14 @@ export interface EducoderApi {
   leaveAccount(): Promise<void>;
   forgetAccount(id: string): Promise<LocalSettings>;
   updateAccount(id: string, change: AccountChange): Promise<LocalSettings>;
-  /** Desktop client only: the updater's state, a check now, and a restart into a downloaded update. */
+  /**
+   * Desktop client only: the updater's state, a check now, downloading what
+   * a check found (and stopping that), and a restart into the download.
+   */
   localUpdate(): Promise<LocalUpdate>;
   checkUpdate(): Promise<LocalUpdate>;
+  downloadUpdate(): Promise<LocalUpdate>;
+  cancelUpdate(): Promise<LocalUpdate>;
   applyUpdate(): Promise<void>;
   homeworks(courseIdentifier: string): Promise<Homework[]>;
   exercises(courseIdentifier: string): Promise<{ items: Exercise[]; courseIdentifier?: string }>;
@@ -597,6 +605,14 @@ export class BrowserApi implements EducoderApi {
 
   async checkUpdate(): Promise<LocalUpdate> {
     return normalizeLocalUpdate(await this.request<unknown>('/api/local/update/check', { method: 'POST', body: '{}' }));
+  }
+
+  async downloadUpdate(): Promise<LocalUpdate> {
+    return normalizeLocalUpdate(await this.request<unknown>('/api/local/update/download', { method: 'POST', body: '{}' }));
+  }
+
+  async cancelUpdate(): Promise<LocalUpdate> {
+    return normalizeLocalUpdate(await this.request<unknown>('/api/local/update/cancel', { method: 'POST', body: '{}' }));
   }
 
   async applyUpdate(): Promise<void> {

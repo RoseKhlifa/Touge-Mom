@@ -39,15 +39,20 @@ function Version() {
   const { local, later, skipped } = useApp(useShallow(state => ({ local: state.local, later: state.updateLater, skipped: state.skipped })));
   const version = local?.version || pageVersion();
   const update = local?.update;
-  if (update && (update.state === 'ready' || update.state === 'manual') && (update.required || (later !== update.version && skipped !== update.version))) {
+  if (update && update.state === 'downloading') {
+    const percent = update.total > 0 ? Math.min(100, Math.floor(update.written * 100 / update.total)) : 0;
     return (
-      <button type="button" className="sbi is-accent" onClick={openUpdate} {...tip(`有新版本 v${update.version}`, update.state === 'ready' ? '已经下载好，点开看更新说明' : '点开看怎么更新')}>
-        <span className="num">v{version}</span> · 有新版本
+      <button type="button" className="sbi" onClick={openUpdate} {...tip(`正在下载 v${update.version}`, '点开看进度')}>
+        <span className="num">v{version}</span> · 正在下载新版本 <span className="num">{percent}%</span>
       </button>
     );
   }
-  if (update && update.state === 'downloading' && update.total > 0) {
-    return <span className="sbi"><span className="num">v{version}</span> · 正在下载新版本 <span className="num">{Math.min(100, Math.floor(update.written * 100 / update.total))}%</span></span>;
+  if (update && (update.state === 'available' || update.state === 'ready' || update.state === 'manual') && (update.required || (later !== update.version && skipped !== update.version))) {
+    return (
+      <button type="button" className="sbi is-accent" onClick={openUpdate} {...tip(`有新版本 v${update.version}`, update.state === 'ready' ? '已经下载好，点开安装' : '点开看更新内容')}>
+        <span className="num">v{version}</span> · {update.state === 'ready' ? '新版本已下载好' : '有新版本'}
+      </button>
+    );
   }
   if (!version) return null;
   return <button type="button" className="sbi" onClick={() => void checkUpdate()} {...tip(update && update.state !== 'off' ? '检查更新' : '发布页', `当前版本 v${version}`)}><span className="num">v{version}</span></button>;

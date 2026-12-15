@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -11,7 +12,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/updater"
@@ -24,13 +27,16 @@ const (
 	// GitHub release, used when R2 cannot be reached.
 	GitHubManifestURL = "https://github.com/RoseKhlifa/Touge-Mom/releases/latest/download/update-manifest.json"
 
-	// fetchTimeout bounds reading one manifest and its signature.
-	fetchTimeout = 30 * time.Second
+	// fetchTimeout bounds reading one manifest and its signature, and
+	// routeTimeout one try at either, so that a proxy that does not answer
+	// leaves time to go directly.
+	fetchTimeout = time.Minute
+	routeTimeout = 20 * time.Second
 )
 
-// stallTimeout abandons a download that has received nothing for this long;
-// the next check starts it again. Tests shorten it.
-var stallTimeout = time.Minute
+// stallTimeout gives up on a request that has received nothing for this
+// long; its range is asked for again. Tests shorten it.
+var stallTimeout = 30 * time.Second
 
 // ManifestURL is the stable manifest under a base address such as
 // DefaultBaseURL.
@@ -76,9 +82,13 @@ type Feed struct {
 	// InstallID returns the installation's random number, which places it in
 	// a staged rollout; nil counts as empty.
 	InstallID func() string
-	// Progress, when set, also receives the download's progress.
+	// Progress, when set, receives the download's progress.
 	Progress func(written, total int64)
-	// Client is the HTTP client; nil selects one with timeouts.
+	// CacheDir keeps an unfinished download for the next attempt; without
+	// it, every attempt starts over.
+	CacheDir string
+	// Client, when set, is the only HTTP client used; nil goes through the
+	// system's proxy, if any, and directly.
 	Client *http.Client
 }
 
@@ -216,101 +226,32 @@ func inRollout(installID, version string, percent int) bool {
 	return int(binary.BigEndian.Uint16(sum[:2])%100) < percent
 }
 
-// Download implements updater.Provider: it streams the release's program
-// from the first mirror that answers. Wails checks the bytes against the
-// signed digest as they arrive.
-func (f *Feed) Download(ctx context.Context, rel *updater.Release, dst io.Writer, onProgress func(written, total int64)) error {
-	// Wails installs a release without a digest unchecked, so this never
-	// streams one.
-	if rel == nil || rel.Verification == nil || rel.Verification.DigestAlgo != "sha256" || len(rel.Verification.Digest) != sha256.Size {
-		return errors.New("update: the release carries no digest")
-	}
-	urls, _ := rel.Metadata[metaURLs].([]string)
-	if len(urls) == 0 || rel.Artifact.Size <= 0 {
-		return errors.New("update: the release has no program for this installation")
-	}
-	var failures []error
-	for _, u := range urls {
-		started, err := f.download(ctx, u, rel.Artifact.Size, dst, onProgress)
-		if err == nil {
-			return nil
-		}
-		failures = append(failures, fmt.Errorf("%s: %w", u, err))
-		// Bytes already written cannot be taken back; the next check retries.
-		if started || ctx.Err() != nil {
-			break
-		}
-	}
-	return errors.Join(failures...)
-}
-
-func (f *Feed) download(ctx context.Context, address string, size int64, dst io.Writer, onProgress func(int64, int64)) (started bool, err error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-	if err != nil {
-		return false, err
-	}
-	req.Header.Set("Accept", "application/octet-stream")
-	resp, err := f.client().Do(req)
-	if err != nil {
-		return false, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	if resp.ContentLength >= 0 && resp.ContentLength != size {
-		return false, fmt.Errorf("the server sends %d bytes, the release has %d", resp.ContentLength, size)
-	}
-	stalled := time.AfterFunc(stallTimeout, cancel)
-	defer stalled.Stop()
-	buf := make([]byte, 64<<10)
-	var written int64
-	for {
-		n, readErr := resp.Body.Read(buf)
-		if n > 0 {
-			stalled.Reset(stallTimeout)
-			if written+int64(n) > size {
-				return true, errors.New("the download is longer than the release")
-			}
-			if _, err := dst.Write(buf[:n]); err != nil {
-				return true, err
-			}
-			written += int64(n)
-			if onProgress != nil {
-				onProgress(written, size)
-			}
-			if f.Progress != nil {
-				f.Progress(written, size)
-			}
-		}
-		if readErr == io.EOF {
-			if written != size {
-				return written > 0, fmt.Errorf("the download ended after %d of %d bytes", written, size)
-			}
-			return true, nil
-		}
-		if readErr != nil {
-			if ctx.Err() != nil && written < size {
-				readErr = fmt.Errorf("no data for %s: %w", stallTimeout, readErr)
-			}
-			return written > 0, readErr
-		}
-	}
-}
-
 var errNotFound = errors.New("not found")
 
-// get reads a small document of at most limit bytes.
+// get reads a small document of at most limit bytes, through the system's
+// proxy first when it has one and directly when that fails.
 func (f *Feed) get(ctx context.Context, address string, limit int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	var failures []error
+	for _, r := range f.routes(address) {
+		data, err := r.get(ctx, limit)
+		if err == nil || errors.Is(err, errNotFound) || ctx.Err() != nil {
+			return data, err
+		}
+		failures = append(failures, fmt.Errorf("%s: %w", r.name, err))
+	}
+	return nil, errors.Join(failures...)
+}
+
+func (r route) get(ctx context.Context, limit int64) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, routeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.url, nil)
 	if err != nil {
 		return nil, err
 	}
 	// The manifest changes with every release; a cached copy would hide it.
 	req.Header.Set("Cache-Control", "no-cache")
-	resp, err := f.client().Do(req)
+	resp, err := r.client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -319,7 +260,7 @@ func (f *Feed) get(ctx context.Context, address string, limit int64) ([]byte, er
 	case resp.StatusCode == http.StatusNotFound:
 		return nil, errNotFound
 	case resp.StatusCode != http.StatusOK:
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return nil, statusError(resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
@@ -331,21 +272,68 @@ func (f *Feed) get(ctx context.Context, address string, limit int64) ([]byte, er
 	return data, nil
 }
 
-func (f *Feed) client() *http.Client {
-	if f.Client != nil {
-		return f.Client
-	}
-	return defaultClient
+// statusError is a mirror's answer other than the document.
+type statusError int
+
+func (s statusError) Error() string { return fmt.Sprintf("HTTP %d", int(s)) }
+
+// route is one way to an address: through a proxy or directly.
+type route struct {
+	name   string
+	url    string
+	client *http.Client
 }
 
-// defaultClient bounds connecting and waiting for an answer but not a whole
-// download, which a slow connection may need minutes for; download watches
-// for a stall instead.
-var defaultClient = &http.Client{Transport: &http.Transport{
-	Proxy:                 http.ProxyFromEnvironment,
-	DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-	TLSHandshakeTimeout:   15 * time.Second,
-	ResponseHeaderTimeout: 30 * time.Second,
-	IdleConnTimeout:       90 * time.Second,
-	ForceAttemptHTTP2:     true,
-}}
+// routes are the ways to address: through the proxy the environment or the
+// system names, if any, then directly; only Client when it is set.
+func (f *Feed) routes(address string) []route {
+	host := address
+	if u, err := url.Parse(address); err == nil {
+		host = u.Host
+	}
+	if f.Client != nil {
+		return []route{{name: host, url: address, client: f.Client}}
+	}
+	var out []route
+	if proxy := proxyFor(address); proxy != nil {
+		out = append(out, route{name: host + " via " + proxy.Host, url: address, client: clientFor(proxy)})
+	}
+	return append(out, route{name: host, url: address, client: clientFor(nil)})
+}
+
+var (
+	clientsMu sync.Mutex
+	clients   = map[string]*http.Client{}
+)
+
+// clientFor is the client that goes through proxy, or directly when it is
+// nil. It bounds connecting and waiting for an answer but not a whole
+// download, which a slow connection may need minutes for; downloads watch
+// for a stall instead. It speaks HTTP/1.1, so that the ranges a download
+// asks for at once each get a connection of their own rather than sharing
+// one, which is what was slow.
+func clientFor(proxy *url.URL) *http.Client {
+	key := ""
+	if proxy != nil {
+		key = proxy.String()
+	}
+	clientsMu.Lock()
+	defer clientsMu.Unlock()
+	if c := clients[key]; c != nil {
+		return c
+	}
+	transport := &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		IdleConnTimeout:       90 * time.Second,
+		MaxIdleConnsPerHost:   parallel + 2,
+		TLSNextProto:          map[string]func(string, *tls.Conn) http.RoundTripper{},
+	}
+	if proxy != nil {
+		transport.Proxy = http.ProxyURL(proxy)
+	}
+	c := &http.Client{Transport: transport}
+	clients[key] = c
+	return c
+}

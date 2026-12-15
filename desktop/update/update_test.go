@@ -201,7 +201,7 @@ func serve(t *testing.T, key *ecdsa.PrivateKey, version string, programs map[str
 			_, _ = w.Write(signature)
 		case strings.HasPrefix(r.URL.Path, "/files/"):
 			if data, ok := s.programs[strings.TrimPrefix(r.URL.Path, "/files/")]; ok {
-				_, _ = w.Write(data)
+				http.ServeContent(w, r, "program", time.Time{}, bytes.NewReader(data))
 				return
 			}
 			http.NotFound(w, r)
@@ -360,12 +360,19 @@ func TestDownloadsStopAtTheReleasesSize(t *testing.T) {
 	feed := &Feed{Sources: []string{s.URL + "/stable/manifest.json"}, Keys: []*ecdsa.PublicKey{&key.PublicKey}, Kind: FileWindowsAMD64}
 	rel := check(t, feed, context.Background(), "0.1.203")
 
+	defer func(old time.Duration) { retryWait, retryWaitMax = old, old }(retryWait)
+	retryWait, retryWaitMax = time.Millisecond, time.Millisecond
+	s.mu.Lock()
 	s.programs[rel.Artifact.Filename] = []byte("a longer program than the release says")
+	s.mu.Unlock()
 	if err := feed.Download(context.Background(), rel, &bytes.Buffer{}, func(int64, int64) {}); err == nil {
 		t.Fatal("a longer download was accepted")
 	}
 
-	// A download that stops sending is abandoned.
+	// A mirror that stops sending is given up on, for the next one.
+	s.mu.Lock()
+	s.programs[rel.Artifact.Filename] = program
+	s.mu.Unlock()
 	stall := make(chan struct{})
 	defer close(stall)
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -381,14 +388,15 @@ func TestDownloadsStopAtTheReleasesSize(t *testing.T) {
 	defer func(old time.Duration) { stallTimeout = old }(stallTimeout)
 	stallTimeout = 100 * time.Millisecond
 	rel.Metadata[metaURLs] = []string{slow.URL + "/x.exe", s.URL + "/files/" + rel.Artifact.Filename}
-	start := time.Now()
 	var out bytes.Buffer
-	err := feed.Download(context.Background(), rel, &out, func(int64, int64) {})
+	if err := feed.Download(context.Background(), rel, &out, func(int64, int64) {}); err != nil || !bytes.Equal(out.Bytes(), program) {
+		t.Fatalf("past a stalled mirror: %v, %q", err, out.Bytes())
+	}
+	// With every mirror stalled, the download gives up.
+	rel.Metadata[metaURLs] = []string{slow.URL + "/x.exe"}
+	start := time.Now()
+	err := feed.Download(context.Background(), rel, &bytes.Buffer{}, func(int64, int64) {})
 	if err == nil || !strings.Contains(err.Error(), "no data") || time.Since(start) > 5*time.Second {
 		t.Fatalf("stalled download: %v after %s", err, time.Since(start))
-	}
-	// Part of it was written, so the next mirror is not tried on top of it.
-	if out.Len() != 4 {
-		t.Fatalf("wrote %d bytes", out.Len())
 	}
 }

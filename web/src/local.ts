@@ -23,6 +23,7 @@ export function updateText(u: LocalUpdate): { text: string; warn: boolean } {
     case 'idle': return { text: '还没有检查过更新。', warn: false };
     case 'checking': return { text: '正在检查更新……', warn: false };
     case 'up_to_date': return { text: '已经是最新版本。', warn: false };
+    case 'available': return { text: `有新版本 ${u.version}，可以下载更新。`, warn: false };
     case 'downloading': return { text: `正在下载新版本 ${u.version}${percent}`, warn: false };
     case 'ready': return { text: `新版本 ${u.version} 已经下载好，重启一下就能用。`, warn: false };
     case 'manual': return { text: `有新版本 ${u.version}，但这里没法自动更新：${u.reason}。`, warn: true };
@@ -44,16 +45,17 @@ function renderUpdateCard(s: LocalSettings, ui: LocalSettingsUi): string {
   const page = u.releasePage || releasesPage;
   const actions = [
     u.state === 'ready' ? `<button class="btn red" type="button" data-action="update-apply" ${ui.restarting ? 'disabled' : ''}>${ui.restarting ? '正在重启…' : '重启并更新'}</button>` : '',
+    u.state === 'available' || (u.state === 'error' && u.stage === 'download') ? '<button class="btn red" type="button" data-action="update-download">下载更新</button>' : '',
     u.state !== 'off' ? `<button class="btn" type="button" data-action="update-check" ${busy ? 'disabled' : ''}>检查更新</button>` : '',
     u.state === 'manual' || u.state === 'off' || u.state === 'error' ? `<a class="btn ghost" href="${e(page)}" target="_blank" rel="noopener">打开发布页</a>` : '',
   ].join('');
-  const auto = u.state === 'off' ? '' : `<label class="local-check"><input type="checkbox" id="local-auto-update" data-action="local-auto-update" ${s.autoUpdate ? 'checked' : ''} ${ui.saving ? 'disabled' : ''}><span>自动检查并下载新版本</span></label>
-    <p class="subtext">下载好以后点“重启并更新”才会安装，正在做的作业会在重启后接着做。安装前会核对发布签名，对不上的不会安装。</p>`;
+  const auto = u.state === 'off' ? '' : `<label class="local-check"><input type="checkbox" id="local-auto-update" data-action="local-auto-update" ${s.autoUpdate ? 'checked' : ''} ${ui.saving ? 'disabled' : ''}><span>自动检查更新</span></label>
+    <p class="subtext">打开程序时检查一次，之后每小时一次。下载好以后点“重启并更新”才会安装，正在做的作业会在重启后接着做。安装前会核对发布签名，对不上的不会安装。</p>`;
   return `<section class="card local-settings" aria-labelledby="local-update-title">
     <h2 id="local-update-title">版本和更新</h2>
     <p>当前版本 ${e(u.current || s.version)}。</p>
     <p class="local-note ${line.warn ? 'warn' : 'ok'}" role="status">${e(line.text)}</p>
-    ${u.state === 'ready' || u.state === 'manual' ? renderReleaseNotes(u) : ''}
+    ${u.state === 'available' || u.state === 'ready' || u.state === 'manual' ? renderReleaseNotes(u) : ''}
     <div class="local-actions">${actions}</div>
     ${auto}
     <p class="subtext">数据保存在 ${e(s.dataDir)}</p>

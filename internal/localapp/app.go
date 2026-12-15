@@ -393,7 +393,7 @@ func (a *App) handleLocal(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/local/accounts/update" && r.Method == http.MethodPost:
 		a.handleUpdateAccount(w, r)
 	case r.URL.Path == "/api/local/update" && r.Method == http.MethodGet,
-		(r.URL.Path == "/api/local/update/check" || r.URL.Path == "/api/local/update/apply") && r.Method == http.MethodPost:
+		(r.URL.Path == "/api/local/update/check" || r.URL.Path == "/api/local/update/download" || r.URL.Path == "/api/local/update/cancel" || r.URL.Path == "/api/local/update/apply") && r.Method == http.MethodPost:
 		a.handleUpdate(w, r)
 	case localPaths[r.URL.Path]:
 		writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "请求方法不支持")
@@ -406,7 +406,7 @@ func (a *App) handleLocal(w http.ResponseWriter, r *http.Request) {
 // one of them is told so.
 var localPaths = map[string]bool{
 	"/api/local/settings": true, "/api/local/model-test": true, "/api/local/open": true, "/api/local/resume": true,
-	"/api/local/update": true, "/api/local/update/check": true, "/api/local/update/apply": true,
+	"/api/local/update": true, "/api/local/update/check": true, "/api/local/update/download": true, "/api/local/update/cancel": true, "/api/local/update/apply": true,
 	"/api/local/accounts/use": true, "/api/local/accounts/leave": true, "/api/local/accounts/forget": true, "/api/local/accounts/update": true,
 }
 

@@ -1,6 +1,7 @@
 // Sample data for working on the interface without an Educoder account:
-// ?mock=run (a task under way, an update downloaded), nokey, done, first,
-// signedout or empty. Only development builds contain this file.
+// ?mock=run (a task under way, an update downloaded), update (an update
+// found when the program starts), nokey, done, first, signedout or empty.
+// Only development builds contain this file.
 import { ApiRequestError, type EducoderApi, type WechatLoginResult, type WechatLoginStart } from '../../../web/src/api';
 import type {
   AccountChange, AnswerJob, Course, Exercise, Homework, JobList, JobRequest, LocalAccount, LocalSettings, LocalSettingsUpdate, LocalUpdate, ModelTestResult, ProgressItem,
@@ -45,6 +46,7 @@ export function sampleApi(scene: string): EducoderApi {
   });
   const byId = new Map(samples.map(sample => [sample.id, sample]));
   const first = scene === 'first';
+  let downloading = 0;
   let signed = !first && scene !== 'signedout';
   let user: User = { login: 'sample-student', name: '示例同学' };
   let jobSeq = 10;
@@ -64,9 +66,10 @@ export function sampleApi(scene: string): EducoderApi {
     autoUpdate: true,
     background: { notify: true, keepAwake: true, closeToTray: true, noticesOff: false },
     update: {
-      state: scene === 'run' || scene === 'update' ? 'ready' : 'idle', current: '0.1.209', version: scene === 'run' || scene === 'update' ? '0.1.210' : '',
+      state: scene === 'run' ? 'ready' : scene === 'update' ? 'available' : 'idle', current: '0.1.209', version: scene === 'run' || scene === 'update' ? '0.1.210' : '',
+      published: scene === 'run' || scene === 'update' ? '2026-12-15T08:00:00Z' : '', stage: '', check: scene === 'update' ? 1 : 0, origin: scene === 'update' ? 'start' : '', restarting: false,
       notes: '头歌评测排队很久的时候，不再卡在同一关。\n\n## 修复\n\n- 评测排队太久时，先做后面的关，过一会儿再回来重试。\n- 关掉窗口再打开，正在做的作业接着做，不会从头再查一遍。\n\n## 改进\n\n- 设置改成窗口，按类别分页，**花费上限**单独一页。',
-      releasePage: 'https://github.com/RoseKhlifa/Touge-Mom/releases/tag/v0.1.210', required: false, written: 0, total: 0, reason: '', result: null,
+      releasePage: 'https://github.com/RoseKhlifa/Touge-Mom/releases/tag/v0.1.210', required: false, written: 0, total: scene === 'run' || scene === 'update' ? 30_452_736 : 0, reason: '', result: null,
     },
   };
 
@@ -278,11 +281,39 @@ export function sampleApi(scene: string): EducoderApi {
     },
     async localUpdate(): Promise<LocalUpdate> { return copy(local.update!); },
     async checkUpdate(): Promise<LocalUpdate> {
-      await sleep(900);
-      if (local.update!.state !== 'ready') local.update = { ...local.update!, state: 'up_to_date' };
+      const update = local.update!;
+      if (update.state === 'downloading' || update.state === 'ready') return copy(update);
+      local.update = { ...update, state: 'checking' };
+      window.setTimeout(() => {
+        const found = scene === 'update' || scene === 'run';
+        local.update = { ...local.update!, state: found ? 'available' : 'up_to_date', check: local.update!.check + 1, origin: 'manual', stage: '', reason: '' };
+      }, 900);
+      return copy(local.update);
+    },
+    // About 3.5 MB a second, as a parallel download from the mirror goes.
+    async downloadUpdate(): Promise<LocalUpdate> {
+      const update = local.update!;
+      if (update.state !== 'available' && update.state !== 'error') throw new ApiRequestError('没有可以下载的新版本，请先检查更新', 409, 'NO_UPDATE');
+      local.update = { ...update, state: 'downloading', written: 0, reason: '', stage: '' };
+      window.clearInterval(downloading);
+      downloading = window.setInterval(() => {
+        const now = local.update!;
+        if (now.state !== 'downloading') { window.clearInterval(downloading); return; }
+        const written = Math.min(now.total, now.written + 1_750_000);
+        local.update = { ...now, written, state: written >= now.total ? 'ready' : 'downloading' };
+      }, 500);
+      return copy(local.update);
+    },
+    async cancelUpdate(): Promise<LocalUpdate> {
+      window.clearInterval(downloading);
+      if (local.update!.state === 'downloading') local.update = { ...local.update!, state: 'available' };
       return copy(local.update!);
     },
-    async applyUpdate() { await sleep(1500); location.reload(); },
+    async applyUpdate() {
+      local.update = { ...local.update!, restarting: true };
+      await sleep(1500);
+      location.reload();
+    },
     async homeworks(course) {
       await sleep(300 + Math.random() * 500);
       if (!signed) needSignIn();

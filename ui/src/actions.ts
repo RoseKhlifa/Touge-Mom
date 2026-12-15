@@ -34,13 +34,20 @@ export const courseCache = new CourseDetailsCache({
 // ------------------------------------------------------------------ toasts
 
 let toastSeq = 0;
-export function toast(text: string, kind: Toast['kind'] = 'ok', ms = 3600, action?: Toast['action']): void {
+/**
+ * toast shows a note for ms milliseconds, or until closed when ms is 0. A
+ * note with a tag replaces the one with the same tag.
+ */
+export function toast(text: string, kind: Toast['kind'] = 'ok', ms = 3600, action?: Toast['action'], tag?: string): void {
   const id = ++toastSeq;
-  set(state => ({ toasts: [...state.toasts, { id, text, kind, action }].slice(-3) }));
-  window.setTimeout(() => dismissToast(id), ms);
+  set(state => ({ toasts: [...state.toasts.filter(item => !tag || item.tag !== tag), { id, text, kind, action, tag }].slice(-3) }));
+  if (ms > 0) window.setTimeout(() => dismissToast(id), ms);
 }
 export function dismissToast(id: number): void {
   set(state => ({ toasts: state.toasts.filter(item => item.id !== id) }));
+}
+function dismissTagged(tag: string): void {
+  set(state => ({ toasts: state.toasts.filter(item => item.tag !== tag) }));
 }
 
 // ------------------------------------------------------------------ layers
@@ -138,8 +145,7 @@ export async function boot(): Promise<void> {
   set({ local, firstRun: local && !local.firstRunAcknowledged ? 1 : 0 });
   if (local) {
     announceUpdateResult(local.update);
-    lastUpdateState = local.update?.state ?? '';
-    scheduleUpdate();
+    firstUpdate(local.update);
     if (local.model.configured) void testModel(true);
   }
   let note = '';
@@ -603,58 +609,114 @@ export async function testModel(quiet = false): Promise<ModelTestResult | null> 
 // ------------------------------------------------------------------ updates
 
 let updateTimer = 0;
-let checking = false;
+/** The last check this window has shown: what each check finds shows once. */
+let shownCheck = 0;
 let lastUpdateState = '';
-/** The updater is asked every minute, and every second while it checks or downloads. */
+/**
+ * The updater is asked every minute; every second while it checks or
+ * restarts, and twice a second while it downloads, for the progress bar.
+ */
 function scheduleUpdate(): void {
   window.clearTimeout(updateTimer);
   const update = get().local?.update;
   if (!update || update.state === 'off') return;
-  const working = update.state === 'checking' || update.state === 'downloading';
-  updateTimer = window.setTimeout(() => void loadUpdate(), working ? 1000 : 60_000);
+  const wait = update.state === 'downloading' ? 500 : update.state === 'checking' || update.restarting ? 1000 : 60_000;
+  updateTimer = window.setTimeout(() => void loadUpdate(), wait);
 }
+function updateShown(): boolean {
+  return get().layers.some(layer => layer.kind === 'update');
+}
+/** The updater's state as read now: shown, with what changed announced. */
 function showUpdate(update: LocalUpdate): void {
   const local = get().local;
   if (!local) return;
   if (JSON.stringify(update) !== JSON.stringify(local.update)) set({ local: { ...local, update } });
-  const arrived = update.state !== lastUpdateState && (update.state === 'ready' || update.state === 'manual');
+  const before = lastUpdateState;
   lastUpdateState = update.state;
-  if (checking && update.state !== 'checking' && update.state !== 'downloading') {
-    checking = false;
-    if (update.state === 'up_to_date') toast(`已经是最新版本 v${update.current || local.version}。`);
-    else if (update.state === 'error') toast(update.reason || '检查更新出了问题，稍后会自动再试。', 'warn', 5000);
-    else if (update.state === 'ready' || update.state === 'manual') openLayer({ kind: 'update' });
-  } else if (arrived) {
-    if (update.required) openLayer({ kind: 'update' });
-    else if (get().skipped !== update.version) {
-      toast(update.state === 'ready' ? `新版本 v${update.version} 已经下载好，重启一下就能用。` : `有新版本 v${update.version}。`, 'info', 7000, { label: '查看', run: openUpdate });
-    }
+  if (update.check > shownCheck) {
+    shownCheck = update.check;
+    announceCheck(update);
+  }
+  // A download that ended with its window closed.
+  if (before === 'downloading' && !updateShown()) {
+    if (update.state === 'ready') toast(`v${update.version} 已下载完成。`, 'ok', 0, { label: '立即安装', run: () => void applyUpdate() }, 'update');
+    else if (update.state === 'error') toast(update.reason || '下载更新失败，请检查网络后重试。', 'warn', 0, { label: '重试', run: () => void downloadUpdate() }, 'update');
+  }
+  // A restart that did not happen.
+  if (get().restarting && !update.restarting && update.reason) {
+    set({ restarting: false });
+    toast(update.reason, 'warn', 6000);
   }
   scheduleUpdate();
+}
+/**
+ * What a check found, shown once. The check when the program starts and the
+ * one the student asked for open the update window; the hourly one leaves a
+ * note to open it. A skipped version shows again only when it must be
+ * installed.
+ */
+function announceCheck(update: LocalUpdate): void {
+  const found = update.state === 'available' || update.state === 'manual';
+  if (update.origin === 'manual') {
+    if (found) openUpdate();
+    else if (update.state === 'up_to_date') toast(`已经是最新版本 v${update.current}。`);
+    else if (update.state === 'error') toast(update.reason || '检查更新失败，请检查网络后重试。', 'warn', 6000, { label: '重试', run: () => void checkUpdate() });
+    return;
+  }
+  if (!found || (!update.required && get().skipped === update.version)) return;
+  if (update.required || update.origin === 'start') openUpdate();
+  else toast(`发现新版本 v${update.version}。`, 'info', 0, { label: '查看', run: openUpdate }, 'update');
+}
+/** The window's first read: a check the student asked for before it opened is not announced again. */
+function firstUpdate(update: LocalUpdate | null): void {
+  if (!update) return;
+  if (update.origin === 'manual') shownCheck = update.check;
+  lastUpdateState = update.state;
+  showUpdate(update);
 }
 async function loadUpdate(): Promise<void> {
   try { showUpdate(await api.localUpdate()); } catch { scheduleUpdate(); }
 }
 export function openUpdate(): void {
+  dismissTagged('update');
   openLayer({ kind: 'update' });
 }
 export async function checkUpdate(): Promise<void> {
   const update = get().local?.update;
   if (!update || update.state === 'off') { openExternal(links.releases); return; }
-  if (update.state === 'ready' || update.state === 'manual') { openUpdate(); return; }
-  if (update.state === 'checking' || update.state === 'downloading') { checking = true; return; }
-  checking = true;
+  if (update.state === 'available' || update.state === 'manual' || update.state === 'downloading' || update.state === 'ready') { openUpdate(); return; }
+  if (update.state === 'checking') return;
   toast('正在检查更新…', 'info', 1500);
-  try { showUpdate(await api.checkUpdate()); } catch { checking = false; scheduleUpdate(); }
+  try { showUpdate(await api.checkUpdate()); } catch { scheduleUpdate(); }
+}
+/** Downloads what the last check found, or tries again after a download failed. */
+export async function downloadUpdate(): Promise<void> {
+  dismissTagged('update');
+  try { showUpdate(await api.downloadUpdate()); } catch (error) {
+    toast(message(error, '没能开始下载，请稍后再试'), 'warn', 5000);
+    void loadUpdate();
+  }
+}
+export async function cancelUpdate(): Promise<void> {
+  try { showUpdate(await api.cancelUpdate()); } catch { void loadUpdate(); return; }
+  toast('已取消下载。下次接着已经下好的部分下。');
+}
+/** 后台下载: the window closes and the download goes on; its end is announced. */
+export function updateInBackground(): void {
+  set(state => ({ layers: state.layers.filter(layer => layer.kind !== 'update') }));
+  toast('在后台接着下载，下好了会告诉你。', 'info', 4000);
 }
 /** Restarting quits this window a moment later; the new version opens in its place. */
 export async function applyUpdate(): Promise<void> {
   if (get().restarting) return;
+  dismissTagged('update');
   set({ restarting: true });
   try { await api.applyUpdate(); } catch (error) {
     set({ restarting: false });
     toast(message(error, '没能重启到新版本，请稍后再试'), 'warn', 5000);
+    return;
   }
+  void loadUpdate();
 }
 export function updateLater(): void {
   set(state => ({ updateLater: state.local?.update?.version ?? '', layers: state.layers.filter(layer => layer.kind !== 'update') }));
@@ -663,8 +725,9 @@ export function skipVersion(): void {
   const version = get().local?.update?.version ?? '';
   if (!version) return;
   try { localStorage.setItem('tm-skipped-version', version); } catch { /* Skipped for this run only. */ }
+  dismissTagged('update');
   set(state => ({ skipped: version, layers: state.layers.filter(layer => layer.kind !== 'update') }));
-  toast(`已跳过 v${version}，有更新的版本时再提醒。`);
+  toast(`已跳过 v${version}，有更新的版本时会再提醒。`);
 }
 /** How the restart into an update went, once, in the first run after it. */
 let announced = false;

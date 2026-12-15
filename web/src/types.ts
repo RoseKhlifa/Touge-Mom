@@ -396,7 +396,7 @@ export interface LocalBackground {
  * installs it), manual (install it from the release page; reason says why)
  * or error (reason says what failed; the next check tries again).
  */
-export type LocalUpdateState = 'off' | 'idle' | 'checking' | 'up_to_date' | 'downloading' | 'ready' | 'manual' | 'error';
+export type LocalUpdateState = 'off' | 'idle' | 'checking' | 'up_to_date' | 'available' | 'downloading' | 'ready' | 'manual' | 'error';
 export interface LocalUpdate {
   state: LocalUpdateState;
   current: string;
@@ -404,11 +404,20 @@ export interface LocalUpdate {
   version: string;
   notes: string;
   releasePage: string;
+  /** When the newer release came out (ISO time), or ''. */
+  published: string;
   required: boolean;
-  /** The download's progress in bytes. */
+  /** The download's progress in bytes; total is the program's size once a check finds it. */
   written: number;
   total: number;
   reason: string;
+  /** What an error is about: the check or the download. */
+  stage: 'check' | 'download' | '';
+  /** This run's checks, numbered from 1, and what started the one shown: the program starting, the hourly round or the student. */
+  check: number;
+  origin: 'start' | 'hourly' | 'manual' | '';
+  /** The program is about to quit into the update. */
+  restarting: boolean;
   /** How the restart into an update went, in the first run after it. */
   result: { ok: boolean; version: string; from: string } | null;
 }

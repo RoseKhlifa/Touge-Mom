@@ -172,7 +172,7 @@ jobs:
             echo '- Windows 10、11：下载 `setup.exe` 安装，x64 和 ARM 电脑都用这一个；不想安装的话，下载 `windows-amd64.exe` 直接运行。'
             echo '- macOS 13 或更新：下载 `dmg`，把头歌妈妈拖进“应用程序”。'
             echo "- 安装包没有代码签名，第一次打开的方法见 [README](https://github.com/${GITHUB_REPOSITORY}#安装)。"
-            echo '- 已经装了头歌妈妈的电脑会自动下载这个版本，点“重启并更新”即可。`windows-arm64.exe` 和 `macos.zip` 是给自动更新用的。'
+            echo '- 已经装了头歌妈妈的电脑打开时会提示这个版本，点“立即更新”即可。`windows-arm64.exe` 和 `macos.zip` 是给自动更新用的。'
           } > "$RUNNER_TEMP/body.md"
           title="头歌妈妈 ${GITHUB_REF_NAME#v}"
           if [ -n "$(printf '%s' "$notes" | tr -d '[:space:]')" ]; then

@@ -502,8 +502,12 @@ button.sbi:hover { background: var(--hover); color: var(--ink); }
 .upd-note.ok { background: var(--red-soft); border-color: var(--red-line); }
 .upd-note.ok .i { color: var(--red); }
 .prog { margin-top: 12px; display: grid; gap: 6px; font-size: 13px; color: var(--ink-2); }
+.prog-h { display: flex; align-items: baseline; justify-content: space-between; font-weight: 700; }
 .prog-bar { height: 8px; border-radius: 4px; background: var(--rule); overflow: hidden; }
-.prog-bar i { display: block; height: 100%; background: var(--orange); border-radius: 4px; transition: width .3s; }
+.prog-bar i { display: block; height: 100%; background: var(--orange); border-radius: 4px; transition: width .4s linear; }
+.prog-n { font-size: 12.5px; color: var(--ink-3); }
+.upd-meta { font-size: 12.5px; color: var(--ink-3); }
+.upd-wait { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 13.5px; color: var(--ink-2); }
 
 /* ---- help dialog */
 .help { width: 800px; height: 560px; }

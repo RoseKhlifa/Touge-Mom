@@ -310,7 +310,7 @@ func run(webDir, dataDir string) error {
 	// which places it in a staged rollout, comes from the service.
 	var upd *updates
 	if sources := updateSources(); len(sources) > 0 {
-		feed := &update.Feed{Sources: sources, Keys: update.TrustedKeys(), Kind: update.Kind(runtime.GOOS, runtime.GOARCH), InstallID: func() string {
+		feed := &update.Feed{Sources: sources, Keys: update.TrustedKeys(), Kind: update.Kind(runtime.GOOS, runtime.GOARCH), CacheDir: updateCacheDir(dataDir), InstallID: func() string {
 			if local != nil {
 				return local.InstallID()
 			}
@@ -539,6 +539,18 @@ func readIcon(files fs.FS, dir string) ([]byte, error) {
 
 // webViewDataPath is TougeMom\WebView2 in the local (not roaming) application
 // data. Empty leaves the choice to Wails.
+// updateCacheDir keeps an unfinished update download for the next try: on
+// this computer's own disk, beside the window's browser cache, where a
+// roaming profile does not carry it along; in the data folder when there is
+// no such place.
+func updateCacheDir(dataDir string) string {
+	base, err := os.UserCacheDir()
+	if err != nil {
+		return filepath.Join(dataDir, downloadDir)
+	}
+	return filepath.Join(base, "TougeMom", downloadDir)
+}
+
 func webViewDataPath() string {
 	base, err := os.UserCacheDir()
 	if err != nil {

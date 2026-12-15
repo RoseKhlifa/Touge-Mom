@@ -25,6 +25,20 @@ export function dayOf(value: string | undefined, now = new Date()): string {
   return `${month}月${date}日`;
 }
 
+/** 2026年12月15日, Beijing time; '' when unknown. */
+export function dateOf(value?: string): string {
+  const at = value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(at)) return '';
+  const parts = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(new Date(at));
+  const field = (type: string): string => parts.find(part => part.type === type)?.value || '';
+  return `${field('year')}年${field('month')}月${field('day')}日`;
+}
+
+/** A download's size: 29.0 MB. */
+export function megabytes(bytes: number): string {
+  return `${(Math.max(0, bytes) / 1048576).toFixed(1)} MB`;
+}
+
 /** 16:03, Beijing time. */
 export function clockOf(value?: string): string {
   const at = value ? Date.parse(value) : NaN;

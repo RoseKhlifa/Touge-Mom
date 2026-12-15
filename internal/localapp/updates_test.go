@@ -13,17 +13,24 @@ import (
 )
 
 type fakeUpdates struct {
-	mu       sync.Mutex
-	auto     []bool
-	checks   int
-	applies  int
-	applyErr error
-	status   UpdateStatus
+	mu                    sync.Mutex
+	auto                  []bool
+	checks, downloads     int
+	cancels, applies      int
+	downloadErr, applyErr error
+	status                UpdateStatus
 }
 
 func (f *fakeUpdates) Status() UpdateStatus { f.mu.Lock(); defer f.mu.Unlock(); return f.status }
 func (f *fakeUpdates) Check()               { f.mu.Lock(); defer f.mu.Unlock(); f.checks++ }
+func (f *fakeUpdates) Cancel()              { f.mu.Lock(); defer f.mu.Unlock(); f.cancels++ }
 func (f *fakeUpdates) SetAuto(on bool)      { f.mu.Lock(); defer f.mu.Unlock(); f.auto = append(f.auto, on) }
+func (f *fakeUpdates) Download() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.downloads++
+	return f.downloadErr
+}
 func (f *fakeUpdates) Apply() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -66,6 +73,19 @@ func TestTheWindowDrivesTheUpdater(t *testing.T) {
 	if r := call(t, app, http.MethodPost, "/api/local/update/check", "{}", nil); r.Status != http.StatusAccepted || updates.checks != 1 {
 		t.Fatalf("check %d %s", r.Status, r.Body)
 	}
+	if r := call(t, app, http.MethodPost, "/api/local/update/download", "{}", nil); r.Status != http.StatusAccepted || updates.downloads != 1 {
+		t.Fatalf("download %d %s", r.Status, r.Body)
+	}
+	updates.downloadErr = errors.New("没有可以下载的新版本，请先检查更新")
+	if r := call(t, app, http.MethodPost, "/api/local/update/download", "{}", nil); r.Status != http.StatusConflict {
+		t.Fatalf("download with nothing found %d %s", r.Status, r.Body)
+	}
+	if r := call(t, app, http.MethodPost, "/api/local/update/cancel", "{}", nil); r.Status != http.StatusOK || updates.cancels != 1 {
+		t.Fatalf("cancel %d %s", r.Status, r.Body)
+	}
+	if r := call(t, app, http.MethodGet, "/api/local/update/download", "", nil); r.Status != http.StatusMethodNotAllowed {
+		t.Fatalf("GET download %d", r.Status)
+	}
 	if r := call(t, app, http.MethodPost, "/api/local/update/apply", "{}", nil); r.Status != http.StatusAccepted || updates.applies != 1 {
 		t.Fatalf("apply %d %s", r.Status, r.Body)
 	}
@@ -101,7 +121,9 @@ func TestWithoutAnUpdaterTheWindowSaysSo(t *testing.T) {
 	if err := json.Unmarshal(r.Data, &status); err != nil || status.State != "off" || status.Current == "" {
 		t.Fatalf("status %s", r.Body)
 	}
-	if r := call(t, app, http.MethodPost, "/api/local/update/check", "{}", nil); r.Status != http.StatusConflict {
-		t.Fatalf("check without an updater %d", r.Status)
+	for _, path := range []string{"/api/local/update/check", "/api/local/update/download", "/api/local/update/cancel"} {
+		if r := call(t, app, http.MethodPost, path, "{}", nil); r.Status != http.StatusConflict {
+			t.Fatalf("%s without an updater %d", path, r.Status)
+		}
 	}
 }

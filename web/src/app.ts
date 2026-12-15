@@ -2112,6 +2112,7 @@ function bindEvents(): void {
       case 'local-upload': if (button instanceof HTMLInputElement) void saveLocal({ upload_answers: button.checked }); break;
       case 'local-auto-update': if (button instanceof HTMLInputElement) void saveLocal({ auto_update: button.checked }); break;
       case 'update-check': void checkUpdate(); break;
+      case 'update-download': void downloadUpdate(); break;
       case 'update-apply': void applyUpdate(); break;
       case 'update-later': updateUi.later = localSettings?.update?.version ?? ''; render(); break;
       case 'update-result-seen': updateUi.resultSeen = true; render(); break;
@@ -2219,6 +2220,9 @@ async function loadUpdate(): Promise<void> {
 }
 async function checkUpdate(): Promise<void> {
   try { showUpdate(await api.checkUpdate()); } catch { scheduleUpdate(); }
+}
+async function downloadUpdate(): Promise<void> {
+  try { showUpdate(await api.downloadUpdate()); } catch { scheduleUpdate(); }
 }
 // Restarting quits this window a moment later; the new version opens in its place.
 async function applyUpdate(): Promise<void> {
