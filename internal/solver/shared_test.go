@@ -3,6 +3,7 @@ package solver
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 
@@ -108,6 +109,52 @@ func TestGenerateOnlyRunsDoNotAskTheSharedBank(t *testing.T) {
 	}
 	if shared.asked != 0 || len(shared.reports) != 0 {
 		t.Fatalf("asked %d, reports %d", shared.asked, len(shared.reports))
+	}
+}
+
+// An answer the shared bank verified passed a complete formal evaluation of
+// this exact problem for other students, so its editor code goes straight to
+// the formal evaluation, as code that passed here does, also when the same
+// bytes were stored earlier from a student's editor and keep that source. An
+// unconfirmed answer is self-tested first. On 2026-12-15 the client spent over
+// half of a 21-level homework self-testing verified answers, and the
+// self-tests of the add-a-plant level changed the file its evaluation read.
+func TestAnswerTheSharedBankVerifiedIsNotSelfTested(t *testing.T) {
+	for name, tc := range map[string]struct {
+		trust                     cloudbank.Trust
+		observedBefore            bool
+		selfTests, submits, reset int
+	}{
+		"verified":                  {trust: cloudbank.TrustVerified, submits: 1},
+		"verified, observed before": {trust: cloudbank.TrustVerified, observedBefore: true, submits: 1},
+		"unconfirmed":               {trust: cloudbank.TrustUnconfirmed, selfTests: 2, submits: 2, reset: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			bank := emptyBank(t)
+			adapter := newPlantFiles()
+			if tc.observedBefore {
+				loaded, err := adapter.Load(ctx, Target{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ref, err := bank.UpsertSnapshot(ctx, loaded.Snapshot)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := bank.AddCandidate(ctx, ref, questionbank.CandidateInput{Source: "collection:platform_observed", Files: candidate("good").Files}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			shared := &fakeShared{answers: []cloudbank.ProgrammingCandidate{sharedAnswer("good", tc.trust)}}
+			r, err := New(bank, nil, Config{Shared: shared}).Run(ctx, adapter, submitRequest(name))
+			if err != nil || r.Status != "passed" || adapter.selfTests != tc.selfTests || adapter.submits != tc.submits || adapter.resets != tc.reset || slices.Contains(r.Diagnostics, sharedVerifiedSkipMessage) != (tc.trust == cloudbank.TrustVerified) {
+				t.Fatalf("result=%+v err=%v selftests=%d submits=%d resets=%d", r, err, adapter.selfTests, adapter.submits, adapter.resets)
+			}
+			if tc.observedBefore && r.Source != "collection:platform_observed" {
+				t.Fatalf("source=%s", r.Source)
+			}
+		})
 	}
 }
 

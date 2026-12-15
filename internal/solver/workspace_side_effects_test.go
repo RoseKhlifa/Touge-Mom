@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"educoder-cli/internal/answer"
+	"educoder-cli/internal/cloudbank"
 	"educoder-cli/internal/educoder"
 	"educoder-cli/internal/problem"
 	"educoder-cli/internal/questionbank"
@@ -306,6 +307,76 @@ func TestResetThatLeavesTheFilesChangedJudgesNothing(t *testing.T) {
 	}
 }
 
+// An answer that passed a complete formal evaluation of this problem is not
+// self-tested, so on files an earlier run changed its formal evaluation is
+// the first to fail. That pass covered the public tests it fails, so the
+// failure judged nothing: the same code passes after a reset and nothing is
+// reported against it. The problem is not marked: a fresh repository is
+// evaluated without a reset, and the next changed one is met the same way,
+// by the pass recorded here when the shared bank does not answer.
+func TestVerifiedAnswerFailingOnChangedFilesPassesAfterAReset(t *testing.T) {
+	ctx := context.Background()
+	bank := openBank(t)
+	adapter := newPlantFiles()
+	adapter.plants["迎春花"] = true
+	shared := &fakeShared{answers: []cloudbank.ProgrammingCandidate{sharedAnswer("good", cloudbank.TrustVerified)}}
+	r, err := New(bank, nil, Config{Shared: shared}).Run(ctx, adapter, submitRequest("changed"))
+	if err != nil || r.Status != "passed" || r.ModelCalls != 0 || adapter.selfTests != 0 || adapter.submits != 2 || adapter.resets != 1 || !slices.Contains(r.Diagnostics, workspaceSuspectedMessage) || !slices.Contains(r.Diagnostics, workspaceResetMessage) {
+		t.Fatalf("result=%+v err=%v selftests=%d submits=%d resets=%d", r, err, adapter.selfTests, adapter.submits, adapter.resets)
+	}
+	c, err := bank.Candidate(ctx, r.CandidateID)
+	if err != nil || len(c.Validations) != 2 || c.Validations[0].Result != "unknown" || c.Validations[0].RepositoryReset || c.Validations[1].Result != "passed" || !c.Validations[1].RepositoryReset {
+		t.Fatalf("rows=%+v err=%v", c.Validations, err)
+	}
+	if len(shared.reports) != 1 || shared.reports[0].Result != "passed" {
+		t.Fatalf("the changed files' failure was reported: %+v", shared.reports)
+	}
+	if all, err := bank.Lookup(ctx, c.Ref); err != nil || ChangesWorkspace(all, "single_file") {
+		t.Fatalf("a verified answer's failure marked the problem: err=%v", err)
+	}
+	fresh := newPlantFiles()
+	if r, err = New(bank, nil, Config{Shared: shared}).Run(ctx, fresh, submitRequest("fresh")); err != nil || r.Status != "passed" || fresh.selfTests != 0 || fresh.submits != 1 || fresh.resets != 0 {
+		t.Fatalf("fresh repository: result=%+v err=%v selftests=%d submits=%d resets=%d", r, err, fresh.selfTests, fresh.submits, fresh.resets)
+	}
+	offline := newPlantFiles()
+	offline.plants["迎春花"] = true
+	if r, err = New(bank, nil, Config{}).Run(ctx, offline, submitRequest("offline")); err != nil || r.Status != "passed" || offline.selfTests != 0 || offline.submits != 2 || offline.resets != 1 {
+		t.Fatalf("changed repository, no shared bank: result=%+v err=%v selftests=%d submits=%d resets=%d", r, err, offline.selfTests, offline.submits, offline.resets)
+	}
+}
+
+// A failure after the reset judges a verified answer, as a platform that
+// changed can make once-right code fail: it is reported, and the model's
+// repair is evaluated in the same run, after another reset.
+func TestVerifiedAnswerThatFailsAfterTheResetIsJudged(t *testing.T) {
+	adapter := newPlantFiles()
+	shared := &fakeShared{answers: []cloudbank.ProgrammingCandidate{sharedAnswer("full", cloudbank.TrustVerified)}}
+	provider := &fakeProvider{candidates: []answer.Candidate{candidate("good, repaired")}}
+	r, err := New(openBank(t), provider, Config{Shared: shared}).Run(context.Background(), adapter, submitRequest("changed platform"))
+	if err != nil || r.Status != "passed" || provider.calls != 1 || adapter.selfTests != 0 || adapter.submits != 3 || adapter.resets != 2 {
+		t.Fatalf("result=%+v err=%v model=%d selftests=%d submits=%d resets=%d", r, err, provider.calls, adapter.selfTests, adapter.submits, adapter.resets)
+	}
+	if len(shared.reports) != 2 || shared.reports[0].Result != "failed" || !shared.reports[0].FromCloud || shared.reports[1].Result != "passed" {
+		t.Fatalf("reports=%+v", shared.reports)
+	}
+}
+
+// A verified answer that also fails a hidden test is judged at once: its
+// pass says nothing about a failure the public tests do not show.
+func TestVerifiedAnswerFailingAHiddenTestIsJudged(t *testing.T) {
+	adapter := newPlantFiles()
+	adapter.plants["迎春花"] = true
+	adapter.hidden, adapter.hiddenBug = "桃花", true
+	shared := &fakeShared{answers: []cloudbank.ProgrammingCandidate{sharedAnswer("good", cloudbank.TrustVerified)}}
+	provider := &fakeProvider{candidates: []answer.Candidate{candidate("bad")}}
+	req := submitRequest("hidden")
+	req.MaxModelCalls = 1
+	r, _ := New(openBank(t), provider, Config{Shared: shared}).Run(context.Background(), adapter, req)
+	if adapter.resets != 0 || slices.Contains(r.Diagnostics, workspaceSuspectedMessage) || len(shared.reports) == 0 || shared.reports[0].Result != "failed" {
+		t.Fatalf("a hidden failure was put down to the workspace: result=%+v resets=%d reports=%+v", r, adapter.resets, shared.reports)
+	}
+}
+
 // A row of a failure a changed repository explained judged nothing, so it
 // leaves the other rules that order or re-admit an answer as they were.
 func TestExcusedRowsJudgeNothingForTheOtherRules(t *testing.T) {
@@ -516,6 +587,39 @@ func formalRow(c questionbank.Candidate, run string, tests, passed int, lines st
 	return questionbank.Validation{CandidateID: c.ID, Kind: "formal", Result: "failed", FilesHash: c.FilesHash, SavedFilesHash: c.FilesHash, SubmittedFilesHash: c.FilesHash, RevisionHash: c.RevisionHash, ContractHash: c.ContractHash, Feedback: fmt.Sprintf("共有%d组测试集，其中有%d组测试结果不匹配。详情如下：", tests, tests-passed) + lines, RunID: run, Terminal: true, Complete: true, TestCount: tests, PassedCount: passed}
 }
 
+// Only a complete formal evaluation of the same problem that passed every
+// test, with exactly these bytes saved and submitted, shows that the code
+// passes it.
+func TestOnlyACompleteFormalPassOfTheSameBytesCounts(t *testing.T) {
+	c := questionbank.Candidate{ID: 1, FilesHash: "h", Ref: questionbank.Ref{RevisionHash: "rev", ContractHash: "contract"}}
+	pass := formalRow(c, "run_1", 2, 2, "")
+	pass.Result = "passed"
+	if !formalPassRow(pass, "h", c.Ref) {
+		t.Fatal("a full pass was not counted")
+	}
+	for name, change := range map[string]func(*questionbank.Validation){
+		"partial":            func(v *questionbank.Validation) { v.PassedCount = 1 },
+		"no test count":      func(v *questionbank.Validation) { v.TestCount, v.PassedCount = 0, 0 },
+		"not finished":       func(v *questionbank.Validation) { v.Terminal = false },
+		"other bytes saved":  func(v *questionbank.Validation) { v.SavedFilesHash = "other" },
+		"other bytes run":    func(v *questionbank.Validation) { v.SubmittedFilesHash = "other" },
+		"other revision":     func(v *questionbank.Validation) { v.RevisionHash = "older" },
+		"other contract":     func(v *questionbank.Validation) { v.ContractHash = "older" },
+		"self-test":          func(v *questionbank.Validation) { v.Kind = "selftest" },
+		"terminal workspace": func(v *questionbank.Validation) { v.Kind = "formal_workspace" },
+		"failed":             func(v *questionbank.Validation) { v.Result = "failed" },
+	} {
+		v := pass
+		change(&v)
+		if formalPassRow(v, "h", c.Ref) {
+			t.Errorf("%s: counted as a pass", name)
+		}
+	}
+	if formalPassRow(pass, "", c.Ref) {
+		t.Error("a pass of no bytes was counted")
+	}
+}
+
 func TestWhatAChangedRepositoryExplains(t *testing.T) {
 	line := func(input, expected, actual string) string {
 		return fmt.Sprintf("\nPublic test: input=%q expected=%q actual=%q", input, expected, actual)
@@ -527,20 +631,24 @@ func TestWhatAChangedRepositoryExplains(t *testing.T) {
 	for name, tc := range map[string]struct {
 		feedback      string
 		tests, passed int
-		// contradicted: every failing test is a sample the self-test passed.
-		contradicted bool
+		// contradicted: every failing test is a sample the self-test passed;
+		// publicOnly: every failing test is a listed public test.
+		contradicted, publicOnly bool
 	}{
-		"self-tested sample":       {header + line("迎春花", plantRecord, "增加失败\n"), 2, 1, true},
-		"sample never self-tested": {header + line("玫瑰", "删除失败", "\n"), 2, 1, false},
-		"and a hidden test":        {header + line("迎春花", plantRecord, "增加失败\n"), 3, 1, false},
-		"and another sample":       {header + line("迎春花", plantRecord, "增加失败\n") + line("玫瑰", "删除失败", "\n"), 3, 1, false},
-		"more listed than failed":  {header + line("迎春花", plantRecord, "增加失败\n") + line("玫瑰", "删除失败", "\n"), 2, 1, false},
-		"hidden test only":         {header, 2, 1, false},
-		"malformed line":           {header + "\nPublic test: input=迎春花", 2, 1, false},
-		"no test count":            {header + line("迎春花", plantRecord, "增加失败\n"), 0, 0, false},
+		"self-tested sample":       {header + line("迎春花", plantRecord, "增加失败\n"), 2, 1, true, true},
+		"sample never self-tested": {header + line("玫瑰", "删除失败", "\n"), 2, 1, false, true},
+		"and a hidden test":        {header + line("迎春花", plantRecord, "增加失败\n"), 3, 1, false, false},
+		"and another sample":       {header + line("迎春花", plantRecord, "增加失败\n") + line("玫瑰", "删除失败", "\n"), 3, 1, false, true},
+		"more listed than failed":  {header + line("迎春花", plantRecord, "增加失败\n") + line("玫瑰", "删除失败", "\n"), 2, 1, false, false},
+		"hidden test only":         {header, 2, 1, false, false},
+		"malformed line":           {header + "\nPublic test: input=迎春花", 2, 1, false, false},
+		"no test count":            {header + line("迎春花", plantRecord, "增加失败\n"), 0, 0, false, false},
 	} {
 		if got := selfTestsContradicted(tc.feedback, tc.tests, tc.passed, passed); got != tc.contradicted {
 			t.Errorf("%s: contradicted=%v, want %v", name, got, tc.contradicted)
+		}
+		if got := publicFailuresOnly(tc.feedback, tc.tests, tc.passed); got != tc.publicOnly {
+			t.Errorf("%s: public only=%v, want %v", name, got, tc.publicOnly)
 		}
 	}
 }

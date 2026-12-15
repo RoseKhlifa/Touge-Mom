@@ -45,6 +45,16 @@ import (
 // Failures in such a problem that no reset preceded judged nothing; an answer
 // they rejected is evaluated again, after a reset.
 //
+// Code that passed a complete formal evaluation of the same problem, here or,
+// by the shared bank's word, for other students (see adoptShared), is not
+// self-tested, so no self-test can show the change. Its pass is the same
+// evidence: a failure before any reset only on public tests, all of which
+// that pass covered, judged nothing, and the same code is evaluated again
+// after a reset. A failure after that reset judges the code, as a platform
+// that changed can make once-right code fail. This evidence does not mark the
+// problem for later runs: a fresh repository needs no reset, and the next
+// failure of the same kind is met the same way.
+//
 // The levels of one experiment share its repository, so a level that changes
 // its files can also change what another level reads. Only a level's own runs
 // are recognised.
@@ -61,9 +71,12 @@ const (
 	// workspaceFoundMessage reports the first formal failure on samples the
 	// same code passed in a self-test.
 	workspaceFoundMessage = "同一份代码自测通过的样例在正式评测中失败：这一关的程序会改动头歌代码仓库里的数据文件，正式评测读到的是被自测改过的数据，不算代码错了。以后这道题跳过自测，正式评测前先重置代码仓库"
+	// workspaceSuspectedMessage reports a failure, before any reset, only on
+	// public tests of a problem the same code passed formally.
+	workspaceSuspectedMessage = "这份代码在相同题目下正式评测满分通过过，这次却只在公开样例上失败：这一关的程序可能改动过头歌代码仓库里的数据文件，不算代码错了；先重置代码仓库，再用同一份代码评测一次"
 	// workspaceRetryMessage reports that failure in a run that cannot
 	// evaluate the code again after a reset.
-	workspaceRetryMessage = "答案已保留，没有调用模型；再执行这一关时会先重置代码仓库再正式评测"
+	workspaceRetryMessage = "答案已保留，没有调用模型；再执行这一关时会重置代码仓库后再评测"
 	// workspaceResetFailedMessage reports a run that evaluated nothing
 	// because it could not reset the repository.
 	workspaceResetFailedMessage = "这一关的程序会改动头歌代码仓库里的数据文件，正式评测前要先重置代码仓库，这次没能重置，所以没有评测、也没有调用模型，答案已保留。可以在头歌打开这一关，点“重置代码仓库”后再执行这一关"
@@ -140,8 +153,8 @@ func failingPublicTests(feedback string) (tests []failingTest, ok bool) {
 // the expected output for in a self-test (passed): the code did not change,
 // so the files it reads did.
 func selfTestsContradicted(feedback string, testCount, passedCount int, passed map[string]bool) bool {
-	failing, ok := failingPublicTests(feedback)
-	if !ok || len(failing) == 0 || testCount <= 0 || passedCount < 0 || testCount-passedCount != len(failing) {
+	failing, ok := publicFailures(feedback, testCount, passedCount)
+	if !ok {
 		return false
 	}
 	for _, test := range failing {
@@ -150,6 +163,23 @@ func selfTestsContradicted(feedback string, testCount, passedCount int, passed m
 		}
 	}
 	return true
+}
+
+// publicFailures returns the failing tests of a completed formal failure in
+// which every failing test is a listed public test; ok is false otherwise.
+func publicFailures(feedback string, testCount, passedCount int) (failing []failingTest, ok bool) {
+	failing, ok = failingPublicTests(feedback)
+	if !ok || len(failing) == 0 || testCount <= 0 || passedCount < 0 || testCount-passedCount != len(failing) {
+		return nil, false
+	}
+	return failing, true
+}
+
+// publicFailuresOnly reports a completed formal failure in which every failing
+// test is a listed public test.
+func publicFailuresOnly(feedback string, testCount, passedCount int) bool {
+	_, ok := publicFailures(feedback, testCount, passedCount)
+	return ok
 }
 
 // selfTestPasses returns the samples that the source with filesHash printed

@@ -634,9 +634,12 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 		}
 	}()
 	target := state.Target
+	// The files hashes of the answers the shared bank verified (see
+	// adoptShared).
+	var sharedVerified map[string]bool
 	if s.cfg.Shared != nil && req.Mode != ModeGenerateOnly {
 		stage(req, "cloud_lookup", "正在查询云端题库")
-		s.adoptShared(ctx, ref)
+		sharedVerified = s.adoptShared(ctx, ref)
 	}
 	stage(req, "bank_lookup", "正在查询题库候选")
 	allCandidates, err := s.store.Lookup(ctx, ref)
@@ -1121,6 +1124,14 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 		if req.Mode == ModeSubmit && formallyVerifiedForSnapshot(bankParent, ref, result.CodeHash) {
 			publicTests = nil
 			result.Diagnostics = append(result.Diagnostics, "题库候选已在相同题目修订下正式评测满分通过，跳过公开自测，直接正式评测")
+		} else if req.Mode == ModeSubmit && snap.EditMode == "single_file" && sharedVerified[result.CodeHash] {
+			// The shared bank's word is the same evidence from other students'
+			// evaluations. A terminal level's pass there shows only that the
+			// script worked in that workspace, so the rule is kept to editor code.
+			// The client spent over half of a 21-level homework on self-tests of
+			// such answers (2026-12-15).
+			publicTests = nil
+			result.Diagnostics = append(result.Diagnostics, sharedVerifiedSkipMessage)
 		} else {
 			// A sample without its expected output judges nothing, and in a
 			// workspace the program changes a self-test would change what the
@@ -1403,8 +1414,10 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 		// reset: the evaluation followed a reset of the level's repository;
 		// excused: it failed on samples the same code printed right in a
 		// self-test, so the files it read had been changed and it judged
-		// nothing (see workspace_side_effects.go).
-		var reset, excused bool
+		// nothing (see workspace_side_effects.go); suspected: it failed, before
+		// any reset, only on public tests of a problem the same code passed
+		// formally, which judged nothing either.
+		var reset, excused, suspected bool
 		for runtimeAttempt := 0; ; runtimeAttempt++ {
 			reset = false
 			if workspaceChanging && snap.EditMode == "single_file" {
@@ -1452,18 +1465,25 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 				ee = runtimeStartError(startService)
 			}
 			passed = ee == nil && eval.Completed && eval.Passed
-			excused = false
+			excused, suspected = false, false
 			if !passed && ee == nil && eval.Completed && snap.EditMode == "single_file" {
 				// The rows of the exact bytes evaluated: a bank answer stored
 				// with CRLF line endings is evaluated as its LF copy, which
 				// holds them.
 				samplesPassed := maps.Clone(attemptPassed)
+				passedBefore := sharedVerified[result.CodeHash]
 				for _, stored := range allCandidates {
 					if stored.FilesHash == result.CodeHash {
 						maps.Copy(samplesPassed, selfTestPasses(stored.Validations, result.CodeHash, snap.RevisionHash, snap.ContractHash))
+						passedBefore = passedBefore || slices.ContainsFunc(stored.Validations, func(v questionbank.Validation) bool {
+							return formalPassRow(v, result.CodeHash, ref)
+						})
 					}
 				}
 				excused = selfTestsContradicted(eval.Feedback, eval.TestCount, eval.PassedCount, samplesPassed)
+				if !excused && !reset && passedBefore && publicFailuresOnly(eval.Feedback, eval.TestCount, eval.PassedCount) {
+					excused, suspected = true, true
+				}
 			}
 			if !passed && ee == nil && eval.Completed {
 				for _, actual := range publicTestActuals(eval.Feedback) {
@@ -1561,7 +1581,11 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 			// candidate of this run, which is not self-tested either.
 			if excused && !reset {
 				workspaceChanging = true
-				result.Diagnostics = append(result.Diagnostics, workspaceFoundMessage)
+				if suspected {
+					result.Diagnostics = append(result.Diagnostics, workspaceSuspectedMessage)
+				} else {
+					result.Diagnostics = append(result.Diagnostics, workspaceFoundMessage)
+				}
 				if _, ok := adapter.(repositoryResetter); ok && attempt+1 < req.MaxEvaluations && ctx.Err() == nil {
 					attempt++
 					state.Attempts = attempt + 1
@@ -2335,13 +2359,15 @@ func formallyVerifiedForSnapshot(c *questionbank.Candidate, ref questionbank.Ref
 	if current, err := problem.HashFiles(c.Files); err != nil || current != hash {
 		return false
 	}
-	for _, v := range c.Validations {
-		if v.Kind == "formal" && v.Result == "passed" && v.FilesHash == hash && v.SavedFilesHash == hash && v.SubmittedFilesHash == hash &&
-			v.RevisionHash == ref.RevisionHash && v.ContractHash == ref.ContractHash && v.Terminal && v.Complete && v.TestCount > 0 && v.PassedCount == v.TestCount {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(c.Validations, func(v questionbank.Validation) bool { return formalPassRow(v, hash, ref) })
+}
+
+// formalPassRow reports a complete formal evaluation under ref's revision and
+// contract that passed every test, with exactly the bytes hashed hash saved
+// and submitted.
+func formalPassRow(v questionbank.Validation, hash string, ref questionbank.Ref) bool {
+	return hash != "" && v.Kind == "formal" && v.Result == "passed" && v.FilesHash == hash && v.SavedFilesHash == hash && v.SubmittedFilesHash == hash &&
+		v.RevisionHash == ref.RevisionHash && v.ContractHash == ref.ContractHash && v.Terminal && v.Complete && v.TestCount > 0 && v.PassedCount == v.TestCount
 }
 
 // runLockedFirst serves callers that already know the runtime lock key. The
