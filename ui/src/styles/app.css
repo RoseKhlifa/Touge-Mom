@@ -335,6 +335,8 @@ button.sbi:hover { background: var(--hover); color: var(--ink); }
 .pw { position: relative; display: flex; }
 .pw .inp { padding-right: 40px; }
 .pw .ib { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); }
+/* A remembered password shows as filled in; the dots are the box's placeholder. */
+.inp.filled::placeholder { color: var(--ink); opacity: 1; letter-spacing: .12em; }
 /* The account box and the accounts that signed in on this computer */
 .combo { position: relative; }
 .combo .inp { padding-right: 40px; }

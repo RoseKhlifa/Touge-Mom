@@ -4,7 +4,7 @@ import { limitValue, modelTestText, parseYuan, spendingText, updateText, yuan } 
 import { links } from '../api';
 import { addAccount, askLogout, changeAccount, checkUpdate, closeLayer, confirm, forgetAccount, openExternal, openHelp, openUpdate, saveLocal, setSkin, switchAccount, testModel, toast } from '../actions';
 import { shell } from '../env';
-import { beijing, clockOf, cloudState, providerName } from '../format';
+import { accountLine, beijing, clockOf, cloudState, providerName } from '../format';
 import { Icon, type IconName } from '../icons';
 import type { LocalAccount } from '../../../web/src/types';
 import { useApp, type SettingsPage } from '../store';
@@ -163,13 +163,13 @@ function AccountPage() {
   const memory = local.secretStore === 'memory';
   const mine = local.accounts.find(account => account.current);
   const others = local.accounts.filter(account => !account.current);
-  const kept = (account: LocalAccount): string => [account.password ? '记住了密码' : '', account.auto ? '自动登录' : ''].filter(Boolean).join(' · ');
+  const line = (account: LocalAccount): string => [accountLine(account), account.password ? '记住了密码' : ''].filter(Boolean).join(' · ');
   return (
     <>
       {memory ? <div className="warnline" role="status"><Icon name="bang" /><span>这台电脑记不住账号和密码，每次打开都要重新登录。</span></div> : null}
       <Sub>当前账号</Sub>
       <div className="cards">
-        <Card icon="user" title={user ? user.name : '还没登录'} desc={user ? (mine?.account || user.login) : undefined}>
+        <Card icon="user" title={user ? user.name : '还没登录'} desc={mine ? accountLine(mine) || undefined : undefined}>
           <button type="button" className="btn sm" onClick={() => openExternal(links.educoder)}>打开头歌<Icon name="external" /></button>
           {user ? <button type="button" className="btn sm" onClick={askLogout}>退出登录</button> : null}
         </Card>
@@ -180,7 +180,7 @@ function AccountPage() {
                 onChange={value => void changeAccount(mine, { auto: value }, value ? '打开头歌妈妈时会自动登录这个账号。' : '不再自动登录这个账号。')} />
             </Card>
             <Card icon="lock" title="记住密码"
-              desc={mine.password ? '已经记住。在账号列表里点一下就能登录' : mine.way === 'password' ? '没有记住。下次用密码登录时，勾上“记住密码”' : '用密码登录时，勾上“记住密码”就能记住'}>
+              desc={mine.password ? '已经记住。在登录页选这个账号，密码会自己填上；切换到这个账号也不用输密码' : '没有记住。用密码登录时勾上“记住密码”，以后就不用输了'}>
               {mine.password ? <button type="button" className="btn sm" disabled={saving} onClick={() => void changeAccount(mine, { forget_password: true }, '已经忘掉这个账号的密码。')}>忘掉密码</button> : null}
             </Card>
           </>
@@ -191,7 +191,7 @@ function AccountPage() {
           <Sub>这台电脑上登录过的其他账号</Sub>
           <div className="cards">
             {others.map(account => (
-              <Card key={account.id} icon="user" title={account.name} desc={[account.account, kept(account)].filter(Boolean).join(' · ')}>
+              <Card key={account.id} icon="user" title={account.name} desc={line(account) || undefined}>
                 <button type="button" className="btn sm" onClick={() => void switchAccount(account.id)}>切换</button>
                 <button type="button" className="btn sm ghost" onClick={() => void forgetAccount(account)}>删除</button>
               </Card>

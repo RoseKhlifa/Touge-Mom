@@ -57,7 +57,7 @@ export function sampleApi(scene: string): EducoderApi {
     accounts: first ? [] : [
       { id: '4567890', name: '示例同学', account: '13000000000', login: 'sample-student', way: 'password', password: false, session: true, auto: scene !== 'signedout', current: signed },
       { id: '4567891', name: '示例同学乙', account: 'sample-two', login: 'sample-two', way: 'password', password: true, session: true, auto: false, current: false },
-      { id: '4567892', name: '示例同学丙', account: 'sample-three', login: 'sample-three', way: 'wechat', password: false, session: false, auto: false, current: false },
+      { id: '4567892', name: '示例同学丙', account: '', login: 'sample-three', way: 'wechat', password: false, session: false, auto: false, current: false },
     ],
     cloud: { enabled: true, reachable: true, tooOld: false, minimumVersion: '', pending: 0, sent: scene === 'run' ? 12 : 0 },
     spending: { taskLimitFen: 1500, monthLimitFen: 0, monthSpentFen: ['first', 'nokey'].includes(scene) ? 0 : 236 },
@@ -252,15 +252,20 @@ export function sampleApi(scene: string): EducoderApi {
     async useAccount(id: string, change: AccountChange = {}) {
       await sleep(600);
       const entry = accountOf(id);
+      // What is kept signs in; a password to forget is forgotten afterwards.
       const password = entry.password && !change.forget_password;
-      if (!entry.session && !password) {
+      if (!entry.session && !entry.password) {
         signed = false;
         local.accounts = local.accounts.map(item => ({ ...item, current: false }));
         throw new ApiRequestError('这个账号需要重新登录', 409, 'SIGN_IN_NEEDED');
       }
       signInAs({ ...entry, password, auto: change.auto ?? entry.auto }, { rememberPassword: password, auto: change.auto ?? entry.auto });
     },
-    async leaveAccount() { signed = false; local.accounts = local.accounts.map(item => ({ ...item, current: false })); },
+    async leaveAccount() {
+      signed = false;
+      // An account without a remembered password signs in again with it.
+      local.accounts = local.accounts.map(item => ({ ...item, session: item.current && !item.password ? false : item.session, current: false }));
+    },
     async forgetAccount(id: string) { await sleep(200); local.accounts = local.accounts.filter(item => item.id !== id); return copy(local); },
     async updateAccount(id: string, change: AccountChange) {
       await sleep(200);

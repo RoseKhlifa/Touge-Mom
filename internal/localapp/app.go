@@ -350,8 +350,11 @@ func (a *App) route(w http.ResponseWriter, r *http.Request) {
 			if before != "" {
 				a.server.Store().Delete(before)
 			}
-			if client, user, ok := a.current(); ok {
-				a.keepSignIn(client, user, choice)
+			if client, now, ok := a.current(); ok {
+				if signed && accountID(now) != accountID(user) {
+					a.leftBehind(user)
+				}
+				a.keepSignIn(client, now, choice)
 			}
 		}
 		// Canceling a WeChat sign-in (starting another cancels the last one)

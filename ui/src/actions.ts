@@ -226,16 +226,24 @@ export function signInAgainText(error: unknown, account: LocalAccount): string {
 }
 
 /**
- * switchAccount signs the window in as another saved account with what is
- * kept for it. When nothing kept works, the sign-in page opens on that
- * account. The account left keeps its jobs going.
+ * switchAccount signs the window in as another saved account. One with a
+ * remembered password signs in with what is kept for it; for any other, and
+ * when what is kept no longer works, the sign-in page opens on the account
+ * to type its password. The account left keeps its jobs going.
  */
 export async function switchAccount(id: string): Promise<void> {
   const { jobs, user, local } = get();
   const running = jobs.some(job => serviceJob(job) && pendingJob(job));
   const target = local?.accounts.find(account => account.id === id);
   set({ fly: null, layers: [] });
-  toast(`正在切换到 ${target?.name ?? '这个账号'}…`, 'info', 2500);
+  if (!target?.password) {
+    set({ signInPick: id });
+    resetSession();
+    if (running && user) toast(`${user.name} 正在做的作业会在后台接着做完。`, 'info', 5000);
+    void api.leaveAccount().catch(() => { /* The window has dropped the account already. */ }).then(() => refreshLocal());
+    return;
+  }
+  toast(`正在切换到 ${target.name}…`, 'info', 2500);
   try {
     await api.useAccount(id);
     const next = await api.me();
@@ -246,7 +254,7 @@ export async function switchAccount(id: string): Promise<void> {
     if (mustSignIn(error)) {
       // The sign-in page opens on the account, with how to sign it in.
       set({ signInPick: id });
-      resetSession(target ? signInAgainText(error, target) : '');
+      resetSession(signInAgainText(error, target));
       void refreshLocal();
       return;
     }

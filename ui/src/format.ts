@@ -1,4 +1,4 @@
-import type { Homework, LocalCloudState, ModelTestResult } from '../../web/src/types';
+import type { Homework, LocalAccount, LocalCloudState, ModelTestResult } from '../../web/src/types';
 
 /** beijing reads the wall clock the service runs on, whatever the computer says. */
 export function beijing(now = new Date()): { month: string; day: string; weekday: string; hour: number } {
@@ -104,4 +104,13 @@ export function shortName(name: string): string {
 /** The first character of a name, for the round badge beside it. */
 export function initial(name: string): string {
   return [...name.trim()][0] ?? '我';
+}
+
+/**
+ * accountLine is what the account lists show under a name: what the student
+ * types to sign in, a phone number mostly, never Educoder's own login, which
+ * nobody types. An account known only by WeChat scan says so.
+ */
+export function accountLine(account: LocalAccount): string {
+  return account.account || (account.way === 'wechat' ? '微信扫码登录' : '');
 }

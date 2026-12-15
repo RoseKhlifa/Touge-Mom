@@ -5,7 +5,7 @@ import { modelTestText } from '../../../web/src/local';
 import type { LocalAccount, User } from '../../../web/src/types';
 import { api } from '../api';
 import { courseCache, finishFirstRun, forgetAccount, mustSignIn, openHelp, refreshLocal, resumeUnreachable, retryResume, saveLocal, signedIn, signInAgainText, testModel } from '../actions';
-import { balanceText, initial } from '../format';
+import { accountLine, balanceText, initial } from '../format';
 import { Icon } from '../icons';
 import { loginErrorText, smsErrorText, wechatLogin, type LoginMode, type WechatStatus } from '../login';
 import { useApp } from '../store';
@@ -79,8 +79,8 @@ function Check({ checked, label, disabled = false, onChange }: { checked: boolea
 }
 
 const isPhone = (value: string): boolean => /^1\d{10}$/.test(value.trim());
-/** An account signs in from the list without anything typed while its password or sign-in is kept. */
-const keeps = (account: LocalAccount): boolean => account.password || account.session;
+/** The dots a remembered password shows as; the password itself never comes to the page. */
+const filledDots = '••••••••';
 
 /**
  * AccountField is the account box: typed, or picked from the accounts that
@@ -140,7 +140,7 @@ function AccountField({ value, accounts, picked, disabled, onType, onPick }: {
               <li key={account.id} id={`login-account-${index}`} role="option" aria-selected={account.id === picked}
                 className={index === hi ? 'combo-opt hi' : 'combo-opt'} onMouseEnter={() => setHi(index)} onClick={() => choose(account)}>
                 <span className="ava">{initial(account.name)}</span>
-                <span className="combo-txt"><b>{account.name}</b><span>{account.account}</span></span>
+                <span className="combo-txt"><b>{account.name}</b>{accountLine(account) ? <span>{accountLine(account)}</span> : null}</span>
                 <button type="button" className="combo-x" tabIndex={-1} aria-label={`从列表里删掉 ${account.name}`} {...tip('从列表里删掉')}
                   onClick={event => { event.stopPropagation(); void forgetAccount(account); }}>
                   <Icon name="x" />
@@ -163,14 +163,18 @@ function LoginCard() {
   const [first] = useState(() => (pick === '' ? undefined : pick ? accounts.find(account => account.id === pick) : accounts[0]));
   const [pickedId, setPickedId] = useState(first?.id ?? '');
   const picked = accounts.find(account => account.id === pickedId);
-  const [mode, setMode] = useState<LoginMode>(() => (first && !keeps(first) && (first.way === 'sms' || first.way === 'wechat') ? first.way : 'password'));
+  const [mode, setMode] = useState<LoginMode>(() => (first && !first.password && (first.way === 'sms' || first.way === 'wechat') ? first.way : 'password'));
   const [account, setAccount] = useState(first?.account ?? '');
   const [password, setPassword] = useState('');
   const [phone, setPhone] = useState(first && isPhone(first.account) ? first.account : '');
   const [code, setCode] = useState('');
   const [reveal, setReveal] = useState(false);
   const [remember, setRemember] = useState(Boolean(first?.password));
-  const [auto, setAuto] = useState(first ? first.auto : true);
+  // Signing in by itself is chosen afresh with each sign-in: the box starts
+  // unticked and does not follow the account chosen.
+  const [auto, setAuto] = useState(false);
+  // The student wiped the filled-in password, to type another.
+  const [wiped, setWiped] = useState(false);
   const [busy, setBusy] = useState<'' | 'login' | 'code'>('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -184,12 +188,17 @@ function LoginCard() {
     const timer = window.setTimeout(() => tick(value => value + 1), 1000);
     return () => window.clearTimeout(timer);
   });
+  // The card opens on an account whose password is to be typed: the cursor waits there.
+  useEffect(() => {
+    if (first && first.account && !first.password && mode === 'password') passwordBox.current?.focus();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // A WeChat sign-in tells the client, with each poll, whether to sign in by itself next time.
   useEffect(() => { wechatLogin.choice = canKeep ? { rememberPassword: false, auto } : undefined; }, [auto, canKeep]);
 
   const onUser = useRef((user: User) => { courseCache.clear(); signedIn(user); }).current;
-  // Signs in with what is kept for the account shown, without a password typed.
-  const oneClick = mode === 'password' && picked !== undefined && keeps(picked) && !password && account.trim() === picked.account;
+  // The account chosen has its password remembered: the password box shows it
+  // filled in, and signing in takes what is kept for the account.
+  const filled = mode === 'password' && picked !== undefined && picked.password && !password && !wiped && account.trim() === picked.account;
 
   const switchTo = (next: LoginMode): void => {
     if (busy || next === mode) return;
@@ -200,11 +209,11 @@ function LoginCard() {
   const pickAccount = (item: LocalAccount): void => {
     if (busy) return;
     attempt.current++;
-    setPickedId(item.id); setAccount(item.account); setPassword(''); setReveal(false); setError(''); setNotice('');
-    setRemember(item.password); setAuto(item.auto);
+    setPickedId(item.id); setAccount(item.account); setPassword(''); setReveal(false); setWiped(false); setError(''); setNotice('');
+    setRemember(item.password);
     if (isPhone(item.account)) setPhone(item.account);
-    if (!keeps(item) && (item.way === 'sms' || item.way === 'wechat')) { setMode(item.way); setCode(''); return; }
-    window.setTimeout(() => passwordBox.current?.focus(), 0);
+    if (!item.password && (item.way === 'sms' || item.way === 'wechat')) { setMode(item.way); setCode(''); return; }
+    if (!item.password) window.setTimeout(() => (item.account ? passwordBox.current : document.getElementById('login-account'))?.focus(), 0);
   };
   const typeAccount = (value: string): void => {
     setAccount(value);
@@ -216,7 +225,7 @@ function LoginCard() {
     if (busy) return;
     const sms = mode === 'sms';
     const login = (sms ? phone : account).trim();
-    const saved = oneClick ? picked : undefined;
+    const saved = filled ? picked : undefined;
     if (!saved && (sms ? !isPhone(login) || !code.trim() : !login || !password)) {
       setError(sms ? '请输入手机号和短信验证码。' : '请输入头歌账号和密码。');
       return;
@@ -230,7 +239,7 @@ function LoginCard() {
       await wechatLogin.settled();
       let user: User;
       if (saved) {
-        await api.useAccount(saved.id, canKeep ? { auto, ...(saved.password && !remember ? { forget_password: true } : {}) } : {});
+        await api.useAccount(saved.id, { auto, ...(remember ? {} : { forget_password: true }) });
         user = await api.me();
       } else {
         const choice = canKeep ? { rememberPassword: !sms && remember, auto } : undefined;
@@ -292,9 +301,10 @@ function LoginCard() {
             <div className="field">
               <label htmlFor="login-password">头歌密码</label>
               <div className="pw">
-                <input className="inp" id="login-password" ref={passwordBox} type={reveal ? 'text' : 'password'} value={password} onChange={event => setPassword(event.target.value)}
-                  autoComplete="current-password" maxLength={512}
-                  placeholder={oneClick ? (picked?.password ? '已记住密码，直接点登录' : '不用输密码，直接点登录') : '输入头歌密码'} />
+                <input className={filled ? 'inp filled' : 'inp'} id="login-password" ref={passwordBox} type={reveal ? 'text' : 'password'} value={password} onChange={event => setPassword(event.target.value)}
+                  onKeyDown={event => { if (filled && (event.key === 'Backspace' || event.key === 'Delete')) setWiped(true); }}
+                  autoComplete="current-password" maxLength={512} aria-description={filled ? '已记住密码' : undefined}
+                  placeholder={filled ? filledDots : '输入头歌密码'} />
                 {password ? <button type="button" className="ib sm" aria-pressed={reveal} aria-label={reveal ? '隐藏密码' : '显示密码'} onClick={() => setReveal(value => !value)}><Icon name={reveal ? 'eye-off' : 'eye'} /></button> : null}
               </div>
             </div>

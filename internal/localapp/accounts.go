@@ -29,18 +29,19 @@ import (
 // Every Educoder account that signs in on this computer is listed on the
 // sign-in page and under the account button, the last one used first, as a
 // QQ-style login window lists them: its name and what the student typed to
-// sign in. With each sign-in the student chooses what else is kept:
+// sign in, a phone number mostly. With each sign-in the student chooses what
+// else is kept:
 //
-//   - remember the password (password sign-ins only): the account signs in
-//     again from the list without the password being typed;
-//   - sign in automatically: the account signs in by itself when the program
-//     starts, if it was the last one used.
+//   - remember the password (password sign-ins only): choosing the account
+//     fills in its password, and switching to it takes no typing;
+//   - sign in automatically: when the program starts, the last account used
+//     signs in by itself, without a password typed or a button pressed.
 //
-// Either choice also keeps the sign-in itself, Educoder's cookies, which let
-// the student switch back to the account while Educoder still accepts them.
-// Without either, the list keeps only the name and the account, and signing
-// in takes the password, a code or a scan again. Signing out turns automatic
-// sign-in off and keeps the sign-in only with a remembered password.
+// Either choice also keeps the sign-in itself, Educoder's cookies, which the
+// account tries before its password, so that a switch does not sign in anew
+// each time. An account without a remembered password signs in on the
+// sign-in page with its password, a code or a scan, and the window leaving it
+// drops its cookies; signing out also turns its automatic sign-in off.
 // Educoder decides whether what is kept still works: a sign-in it turns down
 // is dropped, and so is a remembered password it turns down.
 //
@@ -98,7 +99,9 @@ type savedAccount struct {
 	User    educoder.User `json:"user"`
 	BaseURL string        `json:"base_url"`
 	// Account is what the student typed to sign in, shown in the list: a
-	// phone number, an email or a student number; empty after a WeChat scan.
+	// phone number, an email or a student number. It is empty while unknown:
+	// for an account that has signed in only by WeChat scan, or that the
+	// sign-in of an earlier version became, which kept no account.
 	Account string `json:"account,omitempty"`
 	// Way is how the account signed in last: password, sms or wechat.
 	Way string `json:"way,omitempty"`
@@ -262,6 +265,13 @@ func (a *App) readBook() (book accountBook, migrated, ok bool) {
 		book.Accounts = slices.DeleteFunc(book.Accounts, func(s savedAccount) bool {
 			return s.BaseURL != a.educoderURL || accountID(s.User) == "login:"
 		})
+		for i := range book.Accounts {
+			// Versions 0.1.215 and 0.1.216 showed Educoder's login for the
+			// account an earlier sign-in became, which no student types.
+			if entry := &book.Accounts[i]; entry.Way == "" && entry.Account == entry.User.Login {
+				entry.Account = ""
+			}
+		}
 		return book, false, true
 	}
 	var legacy struct {
@@ -273,7 +283,7 @@ func (a *App) readBook() (book accountBook, migrated, ok bool) {
 		book = accountBook{}
 		if legacy.BaseURL == a.educoderURL && len(legacy.Cookies) > 0 && accountID(legacy.User) != "login:" {
 			// It signed in by itself; it still does.
-			book.Accounts = []savedAccount{{User: legacy.User, BaseURL: legacy.BaseURL, Account: legacy.User.Login, Auto: true, Cookies: legacy.Cookies, UsedAt: time.Now()}}
+			book.Accounts = []savedAccount{{User: legacy.User, BaseURL: legacy.BaseURL, Auto: true, Cookies: legacy.Cookies, UsedAt: time.Now()}}
 		}
 		return book, true, true
 	}
@@ -493,13 +503,37 @@ func (a *App) unkeep(client *educoder.Client, user educoder.User) {
 	a.saveBookLocked()
 }
 
-// leave signs the window out of its account without signing the account out:
-// what is kept for it stays, so the student can switch back.
+// leave signs the window out of its account without signing the account out,
+// so that another can sign in. An account with a remembered password keeps
+// its sign-in for switching back; one without signs in again with its
+// password, so its sign-in is dropped. Its automatic sign-in stays as chosen.
 func (a *App) leave() {
 	a.saveLogin()
+	if _, user, ok := a.current(); ok {
+		a.leftBehind(user)
+	}
 	if id := a.window.cookie(web.SessionCookieName); id != "" {
 		a.server.Store().Delete(id)
 		a.window.dropCookie(web.SessionCookieName)
+	}
+}
+
+// leftBehind is what the window leaving an account for another does to it:
+// without a remembered password it signs in again with its password, so its
+// sign-in is not kept.
+func (a *App) leftBehind(user educoder.User) {
+	if !a.remembering() {
+		return
+	}
+	a.login.mu.Lock()
+	defer a.login.mu.Unlock()
+	book, ok := a.bookLocked()
+	if !ok {
+		return
+	}
+	if i := book.find(accountID(user)); i >= 0 && book.Accounts[i].Password == "" && len(book.Accounts[i].Cookies) > 0 {
+		book.Accounts[i].Cookies = nil
+		a.saveBookLocked()
 	}
 }
 
@@ -519,7 +553,9 @@ const (
 )
 
 // accountChange is what the student changed about an account as it signs in
-// from the list.
+// from the list. ForgetPassword forgets the password once the account has
+// signed in, with it if need be, as a QQ-style window does when the student
+// unticks "remember password" on a filled-in password.
 type accountChange struct {
 	ForgetPassword bool
 	Auto           *bool
@@ -542,9 +578,6 @@ func (a *App) useAccount(ctx context.Context, id string, change accountChange) (
 	}
 	entry := book.Accounts[i]
 	a.login.mu.Unlock()
-	if change.ForgetPassword {
-		entry.Password = ""
-	}
 
 	why = keptNothing
 	var client *educoder.Client
@@ -577,6 +610,9 @@ func (a *App) useAccount(ctx context.Context, id string, change accountChange) (
 		}
 	}
 	if client == nil {
+		if change.ForgetPassword {
+			a.dropKept(id, true)
+		}
 		return useNeedsInput, why
 	}
 	cookie, err := a.server.ResumeSession(ctx, client, *user)
@@ -585,6 +621,9 @@ func (a *App) useAccount(ctx context.Context, id string, change accountChange) (
 		return useUnreachable, ""
 	}
 	a.saveLogin() // the account the window leaves
+	if _, left, ok := a.current(); ok && accountID(left) != id {
+		a.leftBehind(left)
+	}
 	if old := a.window.cookie(web.SessionCookieName); old != "" && old != cookie.Value {
 		a.server.Store().Delete(old)
 	}
@@ -687,8 +726,9 @@ func (a *App) updateAccount(id string, change accountChange) bool {
 // accountView is an account as the pages list it. It shows what is kept,
 // never the password or the cookies.
 type accountView struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Account is what the student types to sign in; empty while unknown.
 	Account string `json:"account"`
 	Login   string `json:"login"`
 	Way     string `json:"way,omitempty"`
@@ -711,13 +751,9 @@ func (a *App) accountViews() []accountView {
 		return views
 	}
 	for _, entry := range book.Accounts {
-		account := entry.Account
-		if account == "" {
-			account = entry.User.Login
-		}
 		id := accountID(entry.User)
 		views = append(views, accountView{
-			ID: id, Name: displayName(entry.User), Account: account, Login: entry.User.Login, Way: entry.Way,
+			ID: id, Name: displayName(entry.User), Account: entry.Account, Login: entry.User.Login, Way: entry.Way,
 			Password: entry.Password != "", Session: len(entry.Cookies) > 0, Auto: entry.Auto,
 			Current: signed && accountID(user) == id,
 		})

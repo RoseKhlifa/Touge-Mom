@@ -3,7 +3,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { yuan } from '../../../web/src/local';
 import { links } from '../api';
 import { addAccount, askLogout, dismissToast, openExternal, openHelp, openSettings, switchAccount, testModel } from '../actions';
-import { balanceText, clockOf, initial, providerName } from '../format';
+import { accountLine, balanceText, clockOf, initial, providerName } from '../format';
 import { Icon } from '../icons';
 import { useApp } from '../store';
 import { Spinner } from './bits';
@@ -81,7 +81,7 @@ export function Flyout() {
     const others = accounts.filter(account => !account.current);
     return (
       <div className="fly" ref={box} role="menu" aria-label="账号" style={{ ...place, minWidth: 260 }}>
-        <div className="fly-h"><span className="ava">{initial(user.name)}</span><span>{user.name}<span className="sub">{mine?.account || user.login || '头歌账号'}</span></span></div>
+        <div className="fly-h"><span className="ava">{initial(user.name)}</span><span>{user.name}{mine && accountLine(mine) ? <span className="sub">{accountLine(mine)}</span> : null}</span></div>
         {local ? (
           <>
             <div className="fly-sep" />
@@ -89,8 +89,8 @@ export function Flyout() {
             {others.map(account => (
               <button key={account.id} type="button" className="fly-item fly-acct" role="menuitem" onClick={close(() => void switchAccount(account.id))}>
                 <span className="ava">{initial(account.name)}</span>
-                <span className="fly-acct-t"><span>{account.name}</span><span className="fly-acct-a">{account.account}</span></span>
-                {account.password || account.session ? null : <span className="end">{account.way === 'password' ? '要输密码' : '要重新登录'}</span>}
+                <span className="fly-acct-t"><span>{account.name}</span>{accountLine(account) ? <span className="fly-acct-a">{accountLine(account)}</span> : null}</span>
+                {account.password ? null : <span className="end">{account.way === 'sms' || account.way === 'wechat' ? '要重新登录' : '要输密码'}</span>}
               </button>
             ))}
             <button type="button" className="fly-item" role="menuitem" onClick={close(addAccount)}><Icon name="user" />登录其他账号</button>

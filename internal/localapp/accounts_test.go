@@ -322,21 +322,23 @@ func TestARememberedPasswordSignsInUntilEducoderTurnsItDown(t *testing.T) {
 	}
 }
 
-func TestSwitchingAccountsSignsInWithWhatEachKeeps(t *testing.T) {
+func TestSwitchingTakesARememberedPasswordAndAsksForAnyOther(t *testing.T) {
 	service := newFakeEducoder()
 	server := httptest.NewServer(service)
 	defer server.Close()
 	app, _ := openSignIn(t, t.TempDir(), newTestKeychain(), server.URL)
-	signIn(t, app)
+	// 学生甲 remembers the password; 学生乙 only signs in by itself.
+	signInAs(t, app, "student01", "secret", map[string]string{rememberPasswordHeader: "1", autoSignInHeader: "0"})
 	leave(t, app)
 	if signedInAs(t, app) != "" {
 		t.Fatal("still signed in after leaving the account")
 	}
 	signInAs(t, app, "student02", "other-secret", nil)
 	accounts := accountsOf(t, app)
-	if len(accounts) != 2 || accounts[0].Name != "学生乙" || !accounts[0].Current || accounts[1].Name != "学生甲" || accounts[1].Current || !accounts[1].Session {
+	if len(accounts) != 2 || accounts[0].Name != "学生乙" || !accounts[0].Current || accounts[1].Name != "学生甲" || accounts[1].Current || !accounts[1].Password || !accounts[1].Session {
 		t.Fatalf("accounts = %+v", accounts)
 	}
+	// Switching to 学生甲 takes its kept sign-in, without signing in anew.
 	logins := service.count()
 	if r := useAccount(t, app, accounts[1].ID); r.Status != http.StatusOK || signedInAs(t, app) != "学生甲" || service.count() != logins {
 		t.Fatalf("switching = %d %s", r.Status, r.Body)
@@ -344,14 +346,67 @@ func TestSwitchingAccountsSignsInWithWhatEachKeeps(t *testing.T) {
 	if app.server.Store().Len() != 1 {
 		t.Fatal("the account the window left still has a session")
 	}
-	if accounts = accountsOf(t, app); accounts[0].Name != "学生甲" || !accounts[0].Current || accounts[1].Current || !accounts[1].Session {
+	// 学生乙 remembers no password, so leaving it dropped its sign-in, and
+	// switching back asks for the password; it still signs in by itself
+	// once it is the last account used again.
+	if accounts = accountsOf(t, app); accounts[0].Name != "学生甲" || !accounts[0].Current || accounts[1].Current || accounts[1].Session || !accounts[1].Auto {
 		t.Fatalf("accounts after switching = %+v", accounts)
 	}
-	if r := useAccount(t, app, accounts[1].ID); r.Status != http.StatusOK || signedInAs(t, app) != "学生乙" {
+	if r := useAccount(t, app, accounts[1].ID); r.Status != http.StatusConflict || errorCode(r) != "SIGN_IN_NEEDED" || signedInAs(t, app) != "" {
 		t.Fatalf("switching back = %d %s", r.Status, r.Body)
 	}
-	if r := useAccount(t, app, "4567899"); r.Status != http.StatusNotFound || signedInAs(t, app) != "学生乙" {
+	if r := useAccount(t, app, "4567899"); r.Status != http.StatusNotFound || signedInAs(t, app) != "" {
 		t.Fatalf("switching to an account not in the list = %d %s", r.Status, r.Body)
+	}
+}
+
+func TestUntickingRememberPasswordSignsInWithItOnceMore(t *testing.T) {
+	service := newFakeEducoder()
+	server := httptest.NewServer(service)
+	defer server.Close()
+	app, _ := openSignIn(t, t.TempDir(), newTestKeychain(), server.URL)
+	signInAs(t, app, "student01", "secret", map[string]string{rememberPasswordHeader: "1", autoSignInHeader: "0"})
+	leave(t, app)
+	// Educoder has ended the kept sign-in: the filled-in password signs in,
+	// and is then forgotten.
+	service.set(func(f *fakeEducoder) { f.valid = map[string]string{} })
+	r := call(t, app, http.MethodPost, "/api/local/accounts/use", `{"id":"4567890","forget_password":true}`, nil)
+	if r.Status != http.StatusOK || signedInAs(t, app) != "学生甲" || service.count() != 2 {
+		t.Fatalf("signing in while forgetting the password = %d %s, %d password sign-ins", r.Status, r.Body, service.count())
+	}
+	if accounts := accountsOf(t, app); len(accounts) != 1 || accounts[0].Password || accounts[0].Session {
+		t.Fatalf("accounts = %+v", accounts)
+	}
+}
+
+func TestAnAccountShowsWhatTheStudentTypedNeverEducodersLogin(t *testing.T) {
+	service := newFakeEducoder()
+	server := httptest.NewServer(service)
+	defer server.Close()
+	dir, keys := t.TempDir(), newTestKeychain()
+	key := make([]byte, loginKeyBytes)
+	_, _ = rand.Read(key)
+	if err := keys.Set(loginKeySecret, base64.StdEncoding.EncodeToString(key)); err != nil {
+		t.Fatal(err)
+	}
+	// Versions 0.1.215 and 0.1.216 listed the account the sign-in of an
+	// earlier version became under Educoder's login.
+	plain, _ := json.Marshal(accountBook{Accounts: []savedAccount{
+		{User: educoder.User{UserID: 4567890, Login: "student01", Name: "学生甲"}, BaseURL: server.URL, Account: "student01", Auto: true},
+		{User: educoder.User{UserID: 4567891, Login: "student02", Name: "学生乙"}, BaseURL: server.URL, Account: "student02", Way: wayPassword},
+	}})
+	aead, _ := loginAEAD(key)
+	if err := os.WriteFile(filepath.Join(dir, accountsFile), aead.Seal(nil, nil, plain, accountsSealLabel), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app, _ := openSignIn(t, dir, keys, server.URL)
+	if accounts := accountsOf(t, app); len(accounts) != 2 || accounts[0].Account != "" || accounts[1].Account != "student02" {
+		t.Fatalf("accounts = %+v", accounts)
+	}
+	// What the student types to sign in is recorded.
+	signIn(t, app)
+	if accounts := accountsOf(t, app); accounts[0].Name != "学生甲" || accounts[0].Account != "student01" || accounts[0].Way != wayPassword {
+		t.Fatalf("accounts after signing in = %+v", accounts)
 	}
 }
 
@@ -497,7 +552,7 @@ func TestTheSignInOfEarlierVersionsBecomesTheFirstAccount(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, legacyLoginFile)); !errors.Is(err, os.ErrNotExist) || !kept(dir) {
 		t.Fatalf("the earlier file was not replaced: %v", err)
 	}
-	if accounts := accountsOf(t, app); len(accounts) != 1 || !accounts[0].Auto || !accounts[0].Session || accounts[0].Account != "student01" {
+	if accounts := accountsOf(t, app); len(accounts) != 1 || !accounts[0].Auto || !accounts[0].Session || accounts[0].Account != "" || accounts[0].Login != "student01" {
 		t.Fatalf("accounts = %+v", accounts)
 	}
 }
