@@ -147,7 +147,9 @@ func runtimeStartError(service educoder.RuntimeService) error {
 // every HBase prompt rejected source the same way. Permit a new full
 // validation of only this complete, source-bound prerequisite observation,
 // including an unknown result from a later failed bootstrap. Any formal or
-// unrelated unknown evidence still prevents reuse.
+// unrelated unknown evidence still prevents reuse, except the row of a formal
+// failure a changed workspace explained, which runtimeOnlyRejection leaves
+// out.
 func hadoopPrerequisiteOnlyRejection(c questionbank.Candidate) bool {
 	if c.Status != "rejected" || c.FilesHash == "" {
 		return false

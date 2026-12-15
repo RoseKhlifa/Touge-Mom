@@ -151,6 +151,11 @@ var consumerReasonCodes = map[string]string{
 	// The level fetches a web page that no longer exists; no answer passes.
 	"upstream_resource_gone": "resource_gone",
 
+	// The level's program changed the data files in its Educoder workspace;
+	// the platform restores them after about an hour without use, and the
+	// level is retried then (workspaceResetWait).
+	"workspace_changed": "workspace_changed",
+
 	"unsupported_homework": "unsupported", "unsupported_roster": "unsupported",
 	"unsupported_multifile": "unsupported", "unsupported_question_kind": "unsupported",
 	"task_identity_mismatch": "unsupported",

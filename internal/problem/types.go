@@ -3,6 +3,8 @@
 // representation here and must stay in the execution adapter.
 package problem
 
+import "strings"
+
 const SchemaVersion = 1
 
 type File struct {
@@ -21,6 +23,15 @@ type File struct {
 type PublicTest struct {
 	Stdin          string `json:"stdin"`
 	ExpectedStdout string `json:"expected_stdout"`
+}
+
+// InputOnly reports a sample that gives an input but no expected output. It
+// shows the input only: the platform did not display what the program prints
+// for it, which is not the same as printing nothing. On 2026-12-14 two query
+// levels of one course listed such samples (input 枝条弯曲), and answers that
+// printed the matching plants (落萼叶下珠) were rejected for them.
+func (t PublicTest) InputOnly() bool {
+	return strings.TrimSpace(t.ExpectedStdout) == "" && strings.TrimSpace(t.Stdin) != ""
 }
 
 // ReadOnlyFile is source visible in the upstream repository that helps explain

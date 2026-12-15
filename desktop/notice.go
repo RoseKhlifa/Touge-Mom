@@ -50,6 +50,7 @@ var noticeReasons = map[string]string{
 	"question_conflict":    "题目要求和公开样例矛盾，等课程方核对",
 	"score_withheld":       "答案通过了评测，但头歌这关没给满分",
 	"resource_gone":        "题目依赖的网页已经失效，需要老师处理",
+	"workspace_changed":    "这关的数据文件已被程序改过，头歌环境闲置约一小时恢复后再做",
 	"model_key_required":   "题库里没有现成的答案，要在设置里填写 API key 才能做",
 	"unsupported":          "这部分暂不支持自动完成",
 	"quota_reached":        "到了本次处理上限，剩下的可以再执行",

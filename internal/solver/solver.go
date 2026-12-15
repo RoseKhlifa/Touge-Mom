@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -652,6 +654,11 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 			runtimeOnlyRejected[c.FilesHash] = true
 		}
 	}
+	// What a right program printed in a workspace it had changed. A problem
+	// with any changes the files its runs read: it is not self-tested, and a
+	// run stops after its formal failure (see workspace_side_effects.go).
+	symptoms := WorkspaceSymptoms(allCandidates, snap.EditMode)
+	workspaceChanging := len(symptoms) > 0
 	// Lookup is a snapshot taken before this run starts. Keep new failures in
 	// durable run state as well so a model cannot oscillate between sources that
 	// this same execution already disproved, including after continuation.
@@ -685,7 +692,7 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 	legacyRetest := make(map[int64]bool)
 	rankOf := make(map[int64]int)
 	for _, c := range allCandidates {
-		environmentOnly := runtimeOnlyRejected[c.FilesHash] || outputNoiseOnlyRejection(c)
+		environmentOnly := runtimeOnlyRejected[c.FilesHash] || environmentOnlyRejection(c, snap.EditMode, symptoms)
 		rank, ok := storedAnswerRank(c, environmentOnly)
 		if !ok || c.Status == "rejected" && (req.Mode == ModeGenerateOnly || len(snap.PublicTests) == 0) {
 			continue
@@ -1109,6 +1116,20 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 			publicTests = nil
 			result.Diagnostics = append(result.Diagnostics, "题库候选已在相同题目修订下正式评测满分通过，跳过公开自测，直接正式评测")
 		} else {
+			// A sample without its expected output judges nothing, and in a
+			// workspace the program changes a self-test would change what the
+			// formal evaluation reads (see workspace_side_effects.go).
+			if snap.EditMode == "single_file" && len(publicTests) > 0 {
+				skipNote := ""
+				if workspaceChanging {
+					publicTests, skipNote = nil, workspaceSkipMessage
+				} else if judged, skipped := judgingSamples(publicTests); skipped > 0 {
+					publicTests, skipNote = judged, fmt.Sprintf(noOracleSkipMessage, skipped)
+				}
+				if skipNote != "" && !slices.Contains(result.Diagnostics, skipNote) {
+					result.Diagnostics = append(result.Diagnostics, skipNote)
+				}
+			}
 			if len(publicTests) > 0 {
 				result.SelfTestStatus = "running"
 			}
@@ -1120,6 +1141,9 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 		// to the formal evaluation; the remaining samples would say no more.
 		silentRun := false
 		var attemptFeedback []answer.Feedback
+		// The samples this candidate printed exactly the expected output for,
+		// which a formal failure on them would contradict.
+		attemptPassed := map[string]bool{}
 		for _, test := range publicTests {
 			for runtimeAttempt := 0; ; runtimeAttempt++ {
 				st, se := adapter.SelfTest(ctx, target, candidate.Files[0], test.Stdin, test.ExpectedStdout)
@@ -1178,6 +1202,9 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 					testFeedback = []answer.Feedback{{Kind: "selftest", Message: msg, Stdin: test.Stdin, ExpectedStdout: test.ExpectedStdout, ActualStdout: st.Output}}
 				} else {
 					testFeedback = []answer.Feedback{{Kind: "selftest_passed", Stdin: test.Stdin, ExpectedStdout: test.ExpectedStdout, ActualStdout: st.Output}}
+					if st.Matches {
+						attemptPassed[sampleKey(test.Stdin, test.ExpectedStdout)] = true
+					}
 				}
 				validationResult := map[bool]string{true: "passed", false: "failed"}[ok]
 				if se != nil || silent {
@@ -1347,9 +1374,11 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 		if req.Mode == ModeSelfTest {
 			state.Feedback = nil
 			result.Status = "selftest_passed"
-			if len(snap.PublicTests) == 0 {
+			if len(publicTests) == 0 {
 				result.Status = "selftest_skipped"
-				result.Diagnostics = append(result.Diagnostics, "题目没有可执行的公开样例")
+				if len(snap.PublicTests) == 0 {
+					result.Diagnostics = append(result.Diagnostics, "题目没有可执行的公开样例")
+				}
 			}
 			state.Result = *result
 			_ = s.persist(ctx, result.RunID, state, result.Status, created)
@@ -1365,6 +1394,11 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 		var eval Evaluation
 		var ee error
 		var passed bool
+		// workspaceStop: a completed formal failure after which this run
+		// evaluates nothing more in its workspace; excused: one that a changed
+		// workspace explains, which does not judge the code (see
+		// workspace_side_effects.go).
+		var workspaceStop, excused bool
 		for runtimeAttempt := 0; ; runtimeAttempt++ {
 			eval, ee = adapter.Submit(ctx, target, candidate.Files[0])
 			if snap.EditMode == "terminal" {
@@ -1395,6 +1429,25 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 				ee = runtimeStartError(startService)
 			}
 			passed = ee == nil && eval.Completed && eval.Passed
+			workspaceStop, excused = false, false
+			if !passed && ee == nil && eval.Completed && snap.EditMode == "single_file" {
+				// The rows of the exact bytes evaluated: a bank answer stored
+				// with CRLF line endings is evaluated as its LF copy, which
+				// holds them.
+				samplesPassed := maps.Clone(attemptPassed)
+				excuses := 0
+				for _, stored := range allCandidates {
+					if stored.FilesHash == result.CodeHash {
+						maps.Copy(samplesPassed, selfTestPasses(stored.Validations, result.CodeHash, snap.RevisionHash, snap.ContractHash))
+						excuses += excusedRuns(stored)
+					}
+				}
+				explained := selfTestsContradicted(eval.Feedback, eval.TestCount, eval.PassedCount, samplesPassed) ||
+					workspaceChanging && changedWorkspaceShows(eval.Feedback, eval.TestCount, eval.PassedCount, samplesPassed, symptoms)
+				// Past its excuses, the failure is the code's.
+				excused = explained && excuses < maxWorkspaceExcuses
+				workspaceStop = explained || workspaceChanging
+			}
 			if !passed && ee == nil && eval.Completed {
 				for _, actual := range publicTestActuals(eval.Feedback) {
 					if deadExternalPage(actual, snap) {
@@ -1409,6 +1462,9 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 			vr := "failed"
 			if passed {
 				vr = "passed"
+			}
+			if excused {
+				vr = "unknown"
 			}
 			if ee != nil {
 				vr = "unknown"
@@ -1429,7 +1485,9 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			ve := s.store.RecordValidation(cleanup, questionbank.Validation{CandidateID: bankID, Kind: kind, Result: vr, FilesHash: result.CodeHash, SavedFilesHash: savedHash, SubmittedFilesHash: submittedHash, RevisionHash: snap.RevisionHash, ContractHash: snap.ContractHash, Feedback: publicText(eval.Feedback), RunID: result.RunID, Terminal: eval.Completed && ee == nil, Complete: eval.Completed, TestCount: eval.TestCount, PassedCount: eval.PassedCount})
 			cancel()
-			if ve == nil && ee == nil && eval.Completed && !startupFailure {
+			// A failure a changed workspace explains is no evidence against the
+			// code for other students.
+			if ve == nil && ee == nil && eval.Completed && !startupFailure && !excused {
 				s.reportShared(snap, candidate.Files, kind, eval, bankParent)
 			}
 			if ve != nil {
@@ -1556,6 +1614,27 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 			return result, ee
 		}
 		formalFeedback := []answer.Feedback{{Kind: "formal", Message: eval.Feedback}}
+		if workspaceStop {
+			// The failed evaluation ran the program, so the files the next one
+			// would read are no longer the original ones, and repaired code
+			// evaluated now could fail for that alone. The run stops without a
+			// model call; once the workspace is restored, the next run evaluates
+			// an excused answer again, or repairs one the evaluation judged.
+			result.Status = "workspace_changed"
+			switch {
+			case excused && !workspaceChanging:
+				// The first evidence that this problem's program changes its files.
+				result.Diagnostics = append(result.Diagnostics, workspaceChangedMessage)
+			case excused:
+				result.Diagnostics = append(result.Diagnostics, workspaceStaleMessage)
+			default:
+				state.rememberRejection(candidate, formalFeedback)
+				feedback = boundedFeedback(feedback, formalFeedback...)
+				result.Diagnostics = append(result.Diagnostics, workspaceRepairLaterMessage)
+			}
+			state.Feedback = append([]answer.Feedback(nil), feedback...)
+			return result, nil
+		}
 		state.rememberRejection(candidate, formalFeedback)
 		rejectedByHash[result.CodeHash] = questionbank.Candidate{ID: bankID}
 		feedback = boundedFeedback(feedback, formalFeedback...)
@@ -1670,15 +1749,25 @@ func formalRuntimeStartupFeedback(feedback string) bool {
 
 // StoredAnswerRank is the order in which a run tries the stored answers to a
 // problem whose snapshot has editMode, lowest first; ok is false for an answer
-// a run leaves out. The shared bank's server orders the hosted service's
-// answers by it.
-func StoredAnswerRank(c questionbank.Candidate, editMode string) (rank int, ok bool) {
-	return storedAnswerRank(c, runtimeOnlyRejection(c, editMode) || outputNoiseOnlyRejection(c))
+// a run leaves out. symptoms is WorkspaceSymptoms of all the problem's
+// answers. The shared bank's server orders the hosted service's answers by it.
+func StoredAnswerRank(c questionbank.Candidate, editMode string, symptoms map[string]bool) (rank int, ok bool) {
+	return storedAnswerRank(c, environmentOnlyRejection(c, editMode, symptoms))
+}
+
+// environmentOnlyRejection reports a rejection that the environment, or
+// evidence that judged nothing about the code, explains. Such an answer is
+// evaluated again after every answer without a failure.
+func environmentOnlyRejection(c questionbank.Candidate, editMode string, symptoms map[string]bool) bool {
+	return runtimeOnlyRejection(c, editMode) || outputNoiseOnlyRejection(c) ||
+		editMode == "single_file" && judgedNothingOnlyRejection(c, symptoms)
 }
 
 // runtimeOnlyRejection reports a rejection caused by the environment rather
-// than the answer's code.
+// than the answer's code. The rows of failures a changed workspace explained,
+// which judged nothing, are left out (see withoutExcusedRows).
 func runtimeOnlyRejection(c questionbank.Candidate, editMode string) bool {
+	c = withoutExcusedRows(c)
 	return hadoopPrerequisiteOnlyRejection(c) || legacyRuntimeOnlyRejection(c) || editMode == "single_file" && (legacyFormalRuntimeOnlyRejection(c) || silentSelfTestOnlyRejection(c))
 }
 
@@ -1716,9 +1805,11 @@ func storedAnswerRank(c questionbank.Candidate, environmentOnlyRejection bool) (
 // once in a fresh workspace and is then not tried again.
 func failedFormallyLast(c questionbank.Candidate) bool {
 	last := ""
-	for _, v := range c.Validations {
+	for i, v := range c.Validations {
 		if v.Kind == "formal" || v.Kind == "formal_workspace" {
-			if v.Result == "failed" && formalRuntimeStartupFeedback(v.Feedback) {
+			// Neither an environment that did not start nor a workspace the
+			// program had changed judged the code.
+			if excusedRow(v, c.FilesHash) || v.Result == "failed" && (formalRuntimeStartupFeedback(v.Feedback) || workspaceFailure(c.Validations, i, c.FilesHash, nil)) {
 				continue
 			}
 			last = v.Result
@@ -1989,11 +2080,13 @@ func leadingLinesOnly(actual, expected string) bool {
 // outputNoiseOnlyRejection admits a rejected answer for a new evaluation when
 // every self-test that rejected it printed the expected output, differing only
 // in line endings or in extra lines in front (see leadingLinesOnly). It does
-// not change the stored evidence or promote the answer.
+// not change the stored evidence or promote the answer. The rows of failures
+// a changed workspace explained are left out (see withoutExcusedRows).
 func outputNoiseOnlyRejection(c questionbank.Candidate) bool {
 	if c.Status != "rejected" || c.FilesHash == "" {
 		return false
 	}
+	c = withoutExcusedRows(c)
 	hash, err := problem.HashFiles(c.Files)
 	if err != nil || hash != c.FilesHash {
 		return false
