@@ -74,10 +74,10 @@ func TestFormalDjangoStartFailureReevaluatesTheSameCode(t *testing.T) {
 func TestAnswerFailedOnlyByDjangoStaysFirstInLine(t *testing.T) {
 	down := fmt.Sprintf("共有1组测试集，其中有1组测试结果不匹配。详情如下：\nPublic test: input=%q expected=%q actual=%q", "", "ok", "Django启动失败\n日志如下：\n")
 	c := questionbank.Candidate{Status: "rejected", Validations: []questionbank.Validation{{Kind: "formal", Result: "passed"}, {Kind: "formal", Result: "failed", Feedback: down}}}
-	if failedFormallyLast(c) {
+	if failedFormallyLast(c, false) {
 		t.Fatal("a Django start failure counted as the last formal result")
 	}
-	if rank, ok := storedAnswerRank(c, false); !ok || rank != 1 {
+	if rank, ok := storedAnswerRank(c, false, false); !ok || rank != 1 {
 		t.Fatalf("rank = %d %v", rank, ok)
 	}
 }

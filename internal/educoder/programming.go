@@ -252,6 +252,35 @@ func (c *Client) SaveCode(ctx context.Context, t *Task, filePath, content string
 	return c.saveCodeInEnvironment(ctx, t, filePath, content, evaluate, environment)
 }
 
+// ResetRepository restores the task's experiment repository to its initial
+// state, as the task page's 重置代码仓库 does: the code of every level and the
+// data files their programs change. The platform keeps the levels' pass status
+// and scores. It refuses while an exam that uses the experiment is handed in
+// (status -5) or after a homework closed to late answers (data.status 7).
+func (c *Client) ResetRepository(ctx context.Context, t *Task) error {
+	if err := requireProgramming(t); err != nil {
+		return err
+	}
+	if validIdentifier(t.MyShixun.Identifier) != nil || t.MyShixun.ID <= 0 || t.Challenge.ID <= 0 || t.Game.MyShixunID != t.MyShixun.ID {
+		return errors.New("重置代码仓库缺少或不匹配 myshixun、challenge 上下文")
+	}
+	body := map[string]any{"challenge_id": t.Challenge.ID, "homework_common_id": strconv.FormatInt(t.HomeworkID, 10)}
+	var response struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if err := c.request(ctx, http.MethodPost, "/api/myshixuns/"+t.MyShixun.Identifier+"/reset_repository.json", nil, body, taskRef(t), &response); err != nil {
+		return err
+	}
+	var refusal struct {
+		Status  int     `json:"status"`
+		Message *string `json:"message"`
+	}
+	if json.Unmarshal(response.Data, &refusal) == nil && refusal.Status == 7 && refusal.Message != nil {
+		return errors.New("头歌拒绝重置代码仓库：作业已截止，不能再作答")
+	}
+	return nil
+}
+
 // Terminal evaluation also saves an unchanged upstream placeholder to obtain
 // its evaluation key. Executed terminal scripts never enter that editor file.
 func (c *Client) saveCodeInEnvironment(ctx context.Context, t *Task, filePath, content string, evaluate bool, environment ProgrammingEnvironment) (*SavedCode, error) {

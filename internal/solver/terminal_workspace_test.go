@@ -114,7 +114,7 @@ func TestTerminalPartialRepairNeverBecomesIndependentSharedAnswer(t *testing.T) 
 			if scenario == "initial_workspace" {
 				wantRuns = 2
 			}
-			if again, err := db.Candidate(ctx, result.CandidateID); err != nil || !failedFormallyLast(again) {
+			if again, err := db.Candidate(ctx, result.CandidateID); err != nil || !failedFormallyLast(again, false) {
 				t.Fatalf("state-dependent C2 was not dropped after failing: %+v %v", again, err)
 			}
 			if runs != wantRuns+1 || submits != 3 {

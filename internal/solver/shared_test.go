@@ -113,7 +113,7 @@ func TestGenerateOnlyRunsDoNotAskTheSharedBank(t *testing.T) {
 
 func TestSharedAnswersRankAroundTheStudentsOwnCode(t *testing.T) {
 	rank := func(source string) int {
-		r, ok := storedAnswerRank(questionbank.Candidate{Status: "candidate", CandidateInput: questionbank.CandidateInput{Source: source}}, false)
+		r, ok := storedAnswerRank(questionbank.Candidate{Status: "candidate", CandidateInput: questionbank.CandidateInput{Source: source}}, false, false)
 		if !ok {
 			t.Fatalf("%s left out", source)
 		}
@@ -122,7 +122,7 @@ func TestSharedAnswersRankAroundTheStudentsOwnCode(t *testing.T) {
 	if !(rank("verified_bank_import") == rank(SourceCloudVerified) && rank(SourceCloudVerified) < rank("collection:platform_observed") && rank("collection:platform_observed") < rank(SourceCloudUnconfirmed) && rank(SourceCloudUnconfirmed) < rank("model")) {
 		t.Fatal("shared answers are ranked out of place")
 	}
-	if passed, _ := storedAnswerRank(questionbank.Candidate{Status: "upstream_verified", CandidateInput: questionbank.CandidateInput{Source: "model"}}, false); passed >= rank(SourceCloudVerified) {
+	if passed, _ := storedAnswerRank(questionbank.Candidate{Status: "upstream_verified", CandidateInput: questionbank.CandidateInput{Source: "model"}}, false, false); passed >= rank(SourceCloudVerified) {
 		t.Fatal("an answer that passed here must come before the bank's")
 	}
 }

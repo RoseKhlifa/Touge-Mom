@@ -2,6 +2,7 @@ package solver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -18,9 +19,10 @@ import (
 const plantRecord = "迎春花#Jasminum nudiflorum#黑龙江@吉林#落叶灌木"
 
 // plantFiles is a level whose program adds a plant to a data file in the
-// Educoder workspace, which the self-test and the formal evaluation share.
-// Adding a plant that is not there prints its record and writes it to the
-// file; adding one already there prints 增加失败.
+// level's experiment repository, which the self-test and the formal evaluation
+// share. Adding a plant that is not there prints its record and writes it to
+// the file; adding one already there prints 增加失败. The file stays changed
+// until the repository is reset.
 type plantFiles struct {
 	fakeAdapter
 	plants map[string]bool
@@ -30,6 +32,11 @@ type plantFiles struct {
 	hiddenBug bool
 	// note ends the report of a failed evaluation.
 	note string
+	// resets counts the repository resets; resetErr fails them, and
+	// resetKeepsFiles makes them leave the data file as it is.
+	resets          int
+	resetErr        error
+	resetKeepsFiles bool
 }
 
 func newPlantFiles() *plantFiles {
@@ -41,8 +48,23 @@ func newPlantFiles() *plantFiles {
 	return a
 }
 
-// restore is the platform resetting a workspace left unused for an hour.
+// restore is the data file as the platform ships it.
 func (a *plantFiles) restore() { a.plants = map[string]bool{"大叶风毛菊": true} }
+
+// ResetRepository is the task page's 重置代码仓库.
+func (a *plantFiles) ResetRepository(context.Context, Target) error {
+	a.resets++
+	if a.resetErr != nil {
+		return a.resetErr
+	}
+	if !a.resetKeepsFiles {
+		a.restore()
+	}
+	return nil
+}
+
+// withoutReset is an adapter that cannot reset the repository.
+type withoutReset struct{ Adapter }
 
 // run executes a program: code starting with "good" is right, and code
 // starting with "full" finds every plant already there.
@@ -133,24 +155,33 @@ func submitRequest(key string) Request {
 }
 
 // The self-test of 迎春花 adds it, so the formal test of the same sample finds
-// it there. The failure is recorded as unknown and the run stops without a
-// model call; once the workspace is restored, the next run skips the self-test
-// and the same code passes.
-func TestFormalFailureOnSamplesTheSelfTestPassedIsTheWorkspace(t *testing.T) {
+// it there. That failure judged nothing: it is recorded as unknown and not
+// reported, and the same code passes after a reset, in the same run. The next
+// run of the problem skips the self-test and resets before evaluating.
+func TestFormalFailureOnSamplesTheSelfTestPassedResetsTheRepository(t *testing.T) {
+	ctx := context.Background()
 	bank := openBank(t)
 	adapter := newPlantFiles()
-	provider := &fakeProvider{candidates: []answer.Candidate{candidate("good"), candidate("good")}}
-	r, err := New(bank, provider, Config{}).Run(context.Background(), adapter, submitRequest("first"))
-	if err != nil || r.Status != "workspace_changed" || provider.calls != 1 || adapter.selfTests != 2 || adapter.submits != 1 || !slices.Contains(r.Diagnostics, workspaceChangedMessage) {
-		t.Fatalf("result=%+v err=%v model=%d selftests=%d submits=%d", r, err, provider.calls, adapter.selfTests, adapter.submits)
+	shared := &fakeShared{}
+	provider := &fakeProvider{candidates: []answer.Candidate{candidate("good"), candidate("good, again")}}
+	r, err := New(bank, provider, Config{Shared: shared}).Run(ctx, adapter, submitRequest("first"))
+	if err != nil || r.Status != "passed" || provider.calls != 1 || adapter.selfTests != 2 || adapter.submits != 2 || adapter.resets != 1 || !slices.Contains(r.Diagnostics, workspaceFoundMessage) || !slices.Contains(r.Diagnostics, workspaceResetMessage) {
+		t.Fatalf("result=%+v err=%v model=%d selftests=%d submits=%d resets=%d", r, err, provider.calls, adapter.selfTests, adapter.submits, adapter.resets)
 	}
-	if c, err := bank.Candidate(context.Background(), r.CandidateID); err != nil || c.Status == "rejected" || lastResult(c) != "unknown" {
-		t.Fatalf("the workspace's failure judged the code: %+v %v", c, err)
+	c, err := bank.Candidate(ctx, r.CandidateID)
+	if err != nil || c.Status != "upstream_verified" || len(c.Validations) != 4 {
+		t.Fatalf("candidate=%+v err=%v", c, err)
 	}
-	adapter.restore()
-	r, err = New(bank, nil, Config{}).Run(context.Background(), adapter, submitRequest("second"))
-	if err != nil || r.Status != "passed" || r.ModelCalls != 0 || adapter.selfTests != 2 || adapter.submits != 2 || !slices.Contains(r.Diagnostics, workspaceSkipMessage) {
-		t.Fatalf("restored workspace: result=%+v err=%v selftests=%d submits=%d", r, err, adapter.selfTests, adapter.submits)
+	if changed, after := c.Validations[2], c.Validations[3]; changed.Result != "unknown" || changed.RepositoryReset || after.Result != "passed" || !after.RepositoryReset {
+		t.Fatalf("rows=%+v", c.Validations)
+	}
+	if len(shared.reports) != 1 || shared.reports[0].Result != "passed" {
+		t.Fatalf("the changed files' failure was reported: %+v", shared.reports)
+	}
+	// Another account's run: the problem is known to change its files.
+	other := newPlantFiles()
+	if r, err = New(bank, provider, Config{}).Run(ctx, other, submitRequest("second")); err != nil || r.Status != "passed" || r.ModelCalls != 0 || other.selfTests != 0 || other.resets != 1 || other.submits != 1 {
+		t.Fatalf("second run: result=%+v err=%v selftests=%d resets=%d submits=%d", r, err, other.selfTests, other.resets, other.submits)
 	}
 }
 
@@ -161,161 +192,121 @@ func lastResult(c questionbank.Candidate) string {
 	return c.Validations[len(c.Validations)-1].Result
 }
 
-// Until the workspace is restored, a level whose program changes its files is
-// evaluated once per run and the run stops, without a self-test or a model
-// call; a failure that looks like the changed files is not the code's, up to
-// a bound, after which it is.
-func TestLevelThatChangesItsFilesStopsAfterAFormalFailure(t *testing.T) {
+// A run with no evaluation left to evaluate the code again stops without a
+// model call; the next run resets the repository and the same code passes.
+func TestChangedFilesFoundOnTheLastEvaluationLeaveTheAnswerForTheNextRun(t *testing.T) {
 	ctx := context.Background()
 	bank := openBank(t)
 	adapter := newPlantFiles()
-	provider := &fakeProvider{candidates: []answer.Candidate{candidate("good"), candidate("bad")}}
-	r, err := New(bank, provider, Config{}).Run(ctx, adapter, submitRequest("run 1"))
-	if err != nil || r.Status != "workspace_changed" {
-		t.Fatalf("result=%+v err=%v", r, err)
+	provider := &fakeProvider{candidates: []answer.Candidate{candidate("good"), candidate("good, again")}}
+	req := submitRequest("last")
+	req.MaxEvaluations = 1
+	r, err := New(bank, provider, Config{}).Run(ctx, adapter, req)
+	if err != nil || r.Status != "workspace_changed" || provider.calls != 1 || adapter.submits != 1 || adapter.resets != 0 || !slices.Contains(r.Diagnostics, workspaceRetryMessage) {
+		t.Fatalf("result=%+v err=%v model=%d submits=%d resets=%d", r, err, provider.calls, adapter.submits, adapter.resets)
 	}
 	id := r.CandidateID
-	for run, want := range []string{"unknown", "failed"} {
-		r, err = New(bank, provider, Config{}).Run(ctx, adapter, submitRequest(fmt.Sprintf("run %d", run+2)))
-		c, _ := bank.Candidate(ctx, id)
-		if err != nil || r.Status != "workspace_changed" || r.CandidateID != id || provider.calls != 1 || adapter.selfTests != 2 || lastResult(c) != want {
-			t.Fatalf("run %d: result=%+v err=%v model=%d selftests=%d recorded=%q", run+2, r, err, provider.calls, adapter.selfTests, lastResult(c))
-		}
+	if c, _ := bank.Candidate(ctx, id); c.Status == "rejected" || lastResult(c) != "unknown" {
+		t.Fatalf("the changed files rejected the answer: %+v", c)
 	}
-	if !slices.Contains(r.Diagnostics, workspaceRepairLaterMessage) {
-		t.Fatalf("diagnostics=%q", r.Diagnostics)
-	}
-	c, _ := bank.Candidate(ctx, id)
-	if _, ok := StoredAnswerRank(c, "single_file", WorkspaceSymptoms([]questionbank.Candidate{c}, "single_file")); ok {
-		t.Fatal("an answer that failed in more runs than the excuses allow is still tried")
+	req.IdempotencyKey = "next"
+	if r, err = New(bank, provider, Config{}).Run(ctx, adapter, req); err != nil || r.Status != "passed" || r.CandidateID != id || r.ModelCalls != 0 || adapter.selfTests != 2 || adapter.resets != 1 {
+		t.Fatalf("next run: result=%+v err=%v selftests=%d resets=%d", r, err, adapter.selfTests, adapter.resets)
 	}
 }
 
-// In a level whose program changes its files, a formal failure that neither
-// the code's self-tests nor the problem's symptoms explain judges the code:
-// it is rejected and reported, the run stops, and the next run, once the
-// workspace is restored, goes on to the next answer.
-func TestFlaggedLevelJudgesAFailureTheWorkspaceDoesNotExplain(t *testing.T) {
+// In a level known to change its files, every formal evaluation follows a
+// reset and judges the code: a wrong answer, here one printing what a right
+// one prints on changed files, is rejected and reported, and the model's
+// repair is evaluated in the same run, after another reset.
+func TestFlaggedLevelResetsBeforeEveryEvaluation(t *testing.T) {
 	ctx := context.Background()
 	bank := openBank(t)
 	adapter := newPlantFiles()
 	right := flagCarrier(t, bank, adapter)
-	wrong, err := bank.AddCandidate(ctx, right.Ref, questionbank.CandidateInput{Source: "collection:platform_observed", Files: candidate("bad").Files})
-	if err != nil {
-		t.Fatal(err)
-	}
-	shared := &fakeShared{}
-	r, err := New(bank, nil, Config{Shared: shared}).Run(ctx, adapter, submitRequest("judged"))
-	if err != nil || r.Status != "workspace_changed" || r.CandidateID != wrong.ID || adapter.selfTests != 0 || !slices.Contains(r.Diagnostics, workspaceRepairLaterMessage) {
-		t.Fatalf("result=%+v err=%v selftests=%d", r, err, adapter.selfTests)
-	}
-	if c, _ := bank.Candidate(ctx, wrong.ID); c.Status != "rejected" || len(shared.reports) != 1 || shared.reports[0].Result != "failed" {
-		t.Fatalf("the judged failure was not kept or reported: %+v reports=%+v", c, shared.reports)
-	}
-	adapter.restore()
-	r, err = New(bank, nil, Config{}).Run(ctx, adapter, submitRequest("next"))
-	if err != nil || r.Status != "passed" || r.CandidateID != right.ID || r.ModelCalls != 0 {
-		t.Fatalf("result=%+v err=%v", r, err)
-	}
-}
-
-// What a right program printed in a changed workspace also explains the same
-// failure of code that was never self-tested, such as a student's answer
-// collected from the platform: it is not rejected, nor reported to the shared
-// bank, and passes once the workspace is restored.
-func TestSymptomExplainsAFailureOfCodeNeverSelfTested(t *testing.T) {
-	ctx := context.Background()
-	bank := openBank(t)
-	adapter := newPlantFiles()
-	right := flagCarrier(t, bank, adapter)
-	collected, err := bank.AddCandidate(ctx, right.Ref, questionbank.CandidateInput{Source: "collection:platform_observed", Files: candidate("good, collected").Files})
+	wrong, err := bank.AddCandidate(ctx, right.Ref, questionbank.CandidateInput{Source: "verified_bank_import", Files: candidate("full").Files})
 	if err != nil {
 		t.Fatal(err)
 	}
 	adapter.plants["迎春花"] = true
 	shared := &fakeShared{}
-	r, err := New(bank, nil, Config{Shared: shared}).Run(ctx, adapter, submitRequest("changed"))
-	if err != nil || r.Status != "workspace_changed" || r.CandidateID != collected.ID || !slices.Contains(r.Diagnostics, workspaceStaleMessage) || len(shared.reports) != 0 {
-		t.Fatalf("result=%+v err=%v reports=%+v", r, err, shared.reports)
+	provider := &fakeProvider{candidates: []answer.Candidate{candidate("good, repaired")}}
+	r, err := New(bank, provider, Config{Shared: shared}).Run(ctx, adapter, submitRequest("judged"))
+	if err != nil || r.Status != "passed" || provider.calls != 1 || adapter.selfTests != 0 || adapter.resets != 2 || adapter.submits != 2 || !slices.Contains(r.Diagnostics, workspaceSkipMessage) {
+		t.Fatalf("result=%+v err=%v model=%d selftests=%d resets=%d submits=%d", r, err, provider.calls, adapter.selfTests, adapter.resets, adapter.submits)
 	}
-	if c, _ := bank.Candidate(ctx, collected.ID); c.Status == "rejected" || lastResult(c) != "unknown" {
-		t.Fatalf("the changed workspace rejected the answer: %+v", c)
+	c, _ := bank.Candidate(ctx, wrong.ID)
+	if c.Status != "rejected" || !c.Validations[len(c.Validations)-1].RepositoryReset || len(shared.reports) != 2 || shared.reports[0].Result != "failed" || shared.reports[1].Result != "passed" {
+		t.Fatalf("the judged failure was not kept or reported: %+v reports=%+v", c, shared.reports)
 	}
-	adapter.restore()
-	if r, err = New(bank, nil, Config{}).Run(ctx, adapter, submitRequest("restored")); err != nil || r.Status != "passed" || r.CandidateID != collected.ID {
-		t.Fatalf("result=%+v err=%v", r, err)
+	if _, ok := StoredAnswerRank(c, "single_file", true); ok {
+		t.Fatal("an answer that failed after a reset is still tried")
 	}
 }
 
-// An evaluation leaves the files of every test it ran changed, so in a level
-// known to change its files the next one in that workspace fails the hidden
-// tests as well. A failing public sample that shows the changed workspace
-// puts the whole failure down to it: a right answer is neither rejected nor
-// reported, and passes once the workspace is restored.
-func TestChangedWorkspaceExplainsTheHiddenFailuresToo(t *testing.T) {
+// An answer that failed on files an earlier run had changed is tried again,
+// and passes after the reset.
+func TestAnswerRejectedOnChangedFilesPassesAfterAReset(t *testing.T) {
 	ctx := context.Background()
 	bank := openBank(t)
 	adapter := newPlantFiles()
-	adapter.hidden = "桃花"
 	right := flagCarrier(t, bank, adapter)
-	collected, err := bank.AddCandidate(ctx, right.Ref, questionbank.CandidateInput{Source: "collection:platform_observed", Files: candidate("good, collected").Files})
-	if err != nil {
-		t.Fatal(err)
-	}
-	adapter.plants["迎春花"], adapter.plants["桃花"] = true, true
+	adapter.plants["迎春花"] = true
 	shared := &fakeShared{}
-	r, err := New(bank, nil, Config{Shared: shared}).Run(ctx, adapter, submitRequest("changed"))
-	if err != nil || r.Status != "workspace_changed" || r.CandidateID != collected.ID || r.Evaluation == nil || r.Evaluation.TestCount-r.Evaluation.PassedCount != 2 || !slices.Contains(r.Diagnostics, workspaceStaleMessage) || len(shared.reports) != 0 {
-		t.Fatalf("result=%+v err=%v reports=%+v", r, err, shared.reports)
-	}
-	if c, _ := bank.Candidate(ctx, collected.ID); c.Status == "rejected" || lastResult(c) != "unknown" {
-		t.Fatalf("the changed workspace rejected the answer: %+v", c)
-	}
-	adapter.restore()
-	if r, err = New(bank, nil, Config{}).Run(ctx, adapter, submitRequest("restored")); err != nil || r.Status != "passed" || r.CandidateID != collected.ID {
-		t.Fatalf("result=%+v err=%v", r, err)
+	r, err := New(bank, nil, Config{Shared: shared}).Run(ctx, adapter, submitRequest("dirty"))
+	if err != nil || r.Status != "passed" || r.CandidateID != right.ID || adapter.selfTests != 0 || adapter.resets != 1 || len(shared.reports) != 1 {
+		t.Fatalf("result=%+v err=%v selftests=%d resets=%d reports=%+v", r, err, adapter.selfTests, adapter.resets, shared.reports)
 	}
 }
 
-// A wrong answer that prints what a right one prints in a changed workspace
-// is excused in maxWorkspaceExcuses runs and judged in the next, however its
-// rows were stored: on the LF copy a run makes of an answer stored with CRLF
-// line endings, or with the evaluation's report withheld from storage.
-func TestWorkspaceExcusesAreBoundedHoweverTheRowsAreStored(t *testing.T) {
-	for name, tc := range map[string]struct{ code, note string }{
-		"as stored":       {code: "full"},
-		"crlf":            {code: "full\r\nint main() {}\r\n"},
-		"withheld report": {code: "full", note: "\n编译输出见 https://example.invalid/build.log?token=private"},
+// A run that cannot reset the repository of a level known to change its
+// files evaluates nothing and calls no model.
+func TestLevelThatCannotBeResetIsNotEvaluated(t *testing.T) {
+	for name, tc := range map[string]struct {
+		adapter func(*plantFiles) Adapter
+	}{
+		"reset refused": {func(a *plantFiles) Adapter {
+			a.resetErr = errors.New("头歌拒绝重置代码仓库：作业已截止，不能再作答")
+			return a
+		}},
+		"no reset": {func(a *plantFiles) Adapter { return withoutReset{a} }},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
 			bank := openBank(t)
-			adapter := newPlantFiles()
-			adapter.note = tc.note
-			right := flagCarrier(t, bank, adapter)
-			if _, err := bank.AddCandidate(ctx, right.Ref, questionbank.CandidateInput{Source: "verified_bank_import", Files: []problem.SolutionFile{{Path: "main.cpp", Content: tc.code}}}); err != nil {
-				t.Fatal(err)
-			}
-			var c questionbank.Candidate
-			for run, want := range []string{"unknown", "unknown", "failed"} {
-				r, err := New(bank, nil, Config{}).Run(ctx, adapter, submitRequest(fmt.Sprintf("run %d", run+1)))
-				c, _ = bank.Candidate(ctx, r.CandidateID)
-				if err != nil || r.Status != "workspace_changed" || r.ModelCalls != 0 || !strings.HasPrefix(c.Files[0].Content, "full\n") && c.Files[0].Content != "full" || lastResult(c) != want {
-					t.Fatalf("run %d: result=%+v err=%v recorded=%q", run+1, r, err, lastResult(c))
-				}
-			}
-			stored := c.Validations[len(c.Validations)-1].Feedback
-			if withheld := stored == publicText("https://example.invalid/?token=private"); withheld != (tc.note != "") {
-				t.Fatalf("report stored as %q", stored)
-			}
-			if _, ok := StoredAnswerRank(c, "single_file", map[string]bool{failingTest{sampleKey("迎春花", plantRecord), "增加失败"}.symptom(): true}); ok {
-				t.Fatal("an answer judged after its excuses is still tried")
+			plants := newPlantFiles()
+			flagCarrier(t, bank, plants)
+			provider := &fakeProvider{candidates: []answer.Candidate{candidate("good")}}
+			r, err := New(bank, provider, Config{}).Run(context.Background(), tc.adapter(plants), submitRequest(name))
+			if err != nil || r.Status != "workspace_changed" || plants.submits != 0 || provider.calls != 0 || !slices.Contains(r.Diagnostics, workspaceResetFailedMessage) {
+				t.Fatalf("result=%+v err=%v submits=%d model=%d", r, err, plants.submits, provider.calls)
 			}
 		})
 	}
 }
 
-// A row of a failure a changed workspace explained judged nothing, so it
+// A failure after a reset on samples the same code printed right in a
+// self-test means the reset did not restore the files: it judges nothing,
+// and the run stops without a model call.
+func TestResetThatLeavesTheFilesChangedJudgesNothing(t *testing.T) {
+	ctx := context.Background()
+	bank := openBank(t)
+	adapter := newPlantFiles()
+	right := flagCarrier(t, bank, adapter)
+	adapter.plants["迎春花"], adapter.resetKeepsFiles = true, true
+	shared := &fakeShared{}
+	provider := &fakeProvider{candidates: []answer.Candidate{candidate("good, again")}}
+	for run := range 2 {
+		r, err := New(bank, provider, Config{Shared: shared}).Run(ctx, adapter, submitRequest(fmt.Sprintf("run %d", run)))
+		if err != nil || r.Status != "workspace_changed" || r.CandidateID != right.ID || provider.calls != 0 || len(shared.reports) != 0 || !slices.Contains(r.Diagnostics, workspaceResetIneffectiveMessage) {
+			t.Fatalf("run %d: result=%+v err=%v model=%d reports=%+v", run, r, err, provider.calls, shared.reports)
+		}
+	}
+	if c, _ := bank.Candidate(ctx, right.ID); lastResult(c) != "unknown" || !c.Validations[len(c.Validations)-1].RepositoryReset {
+		t.Fatalf("rows=%+v", c.Validations)
+	}
+}
+
+// A row of a failure a changed repository explained judged nothing, so it
 // leaves the other rules that order or re-admit an answer as they were.
 func TestExcusedRowsJudgeNothingForTheOtherRules(t *testing.T) {
 	files := candidate("good").Files
@@ -332,7 +323,7 @@ func TestExcusedRowsJudgeNothingForTheOtherRules(t *testing.T) {
 	} {
 		c := base
 		c.Validations = []questionbank.Validation{selfTestRow(base, "run_1", "failed", failure), excused}
-		if rank, ok := StoredAnswerRank(c, "single_file", nil); !ok || rank != 7 {
+		if rank, ok := StoredAnswerRank(c, "single_file", false); !ok || rank != 7 {
 			t.Errorf("%s: rank=%d ok=%v", name, rank, ok)
 		}
 	}
@@ -340,7 +331,7 @@ func TestExcusedRowsJudgeNothingForTheOtherRules(t *testing.T) {
 	passed.Result = "passed"
 	c := base
 	c.Validations = []questionbank.Validation{passed, formalRow(base, "run_1", 2, 0, "\nPublic test: input=\"玫瑰\" expected=\"删除失败\" actual=\"wrong\""), excused}
-	if !failedFormallyLast(c) {
+	if !failedFormallyLast(c, false) {
 		t.Fatal("an excused evaluation hid the failure before it")
 	}
 }
@@ -396,8 +387,8 @@ func TestFormalFailureBeyondTheSelfTestedSamplesIsRepaired(t *testing.T) {
 	req := submitRequest("hidden")
 	req.MaxModelCalls = 2
 	r, _ := New(openBank(t), provider, Config{}).Run(context.Background(), adapter, req)
-	if r.Status == "workspace_changed" || provider.calls != 2 || slices.Contains(r.Diagnostics, workspaceChangedMessage) {
-		t.Fatalf("a hidden failure was put down to the workspace: result=%+v model=%d", r, provider.calls)
+	if r.Status == "workspace_changed" || provider.calls != 2 || adapter.resets != 0 || slices.Contains(r.Diagnostics, workspaceFoundMessage) {
+		t.Fatalf("a hidden failure was put down to the workspace: result=%+v model=%d resets=%d", r, provider.calls, adapter.resets)
 	}
 }
 
@@ -415,6 +406,10 @@ func newQueryLevel(tests ...problem.PublicTest) *queryLevel {
 	snap.PublicTests = tests
 	return &queryLevel{fakeAdapter: fakeAdapter{snap: snap}, outputs: map[string]string{"枝条弯曲": "落萼叶下珠", "龙骨瓣近半月形": "南岭黄檀\n闽槐", "花瓣不存在": "山桂花\n栀子皮", "先端截形或圆形": "粗茎秦艽"}}
 }
+
+// ResetRepository is the task page's 重置代码仓库, which leaves a query
+// level's files as they were.
+func (a *queryLevel) ResetRepository(context.Context, Target) error { return nil }
 
 func (a *queryLevel) run(code, input string) string {
 	if code != "good" {
@@ -521,78 +516,68 @@ func formalRow(c questionbank.Candidate, run string, tests, passed int, lines st
 	return questionbank.Validation{CandidateID: c.ID, Kind: "formal", Result: "failed", FilesHash: c.FilesHash, SavedFilesHash: c.FilesHash, SubmittedFilesHash: c.FilesHash, RevisionHash: c.RevisionHash, ContractHash: c.ContractHash, Feedback: fmt.Sprintf("共有%d组测试集，其中有%d组测试结果不匹配。详情如下：", tests, tests-passed) + lines, RunID: run, Terminal: true, Complete: true, TestCount: tests, PassedCount: passed}
 }
 
-func TestWhatAChangedWorkspaceExplains(t *testing.T) {
+func TestWhatAChangedRepositoryExplains(t *testing.T) {
 	line := func(input, expected, actual string) string {
 		return fmt.Sprintf("\nPublic test: input=%q expected=%q actual=%q", input, expected, actual)
 	}
 	// The self-test saw the sample with CRLF and final newlines; the
 	// evaluation reports it without them.
 	passed := map[string]bool{sampleKey("迎春花\r\n", plantRecord+"\r\n"): true, sampleKey("大叶风毛菊", "增加失败"): true}
-	symptoms := map[string]bool{failingTest{sampleKey("火焰草", "火焰草#记录"), "删除失败"}.symptom(): true}
 	header := "共有2组测试集，其中有1组测试结果不匹配。详情如下："
 	for name, tc := range map[string]struct {
 		feedback      string
 		tests, passed int
-		// contradicted: every failing test is a sample the self-test
-		// passed; shown: a failing sample shows a changed workspace.
-		contradicted, shown bool
+		// contradicted: every failing test is a sample the self-test passed.
+		contradicted bool
 	}{
-		"self-tested sample":       {header + line("迎春花", plantRecord, "增加失败\n"), 2, 1, true, true},
-		"known symptom":            {header + line("火焰草", "火焰草#记录", "删除失败\r\n"), 2, 1, false, true},
-		"other output":             {header + line("火焰草", "火焰草#记录", "wrong\n"), 2, 1, false, false},
-		"sample never self-tested": {header + line("玫瑰", "删除失败", "\n"), 2, 1, false, false},
-		"and a hidden test":        {header + line("迎春花", plantRecord, "增加失败\n"), 3, 1, false, true},
-		"and another sample":       {header + line("迎春花", plantRecord, "增加失败\n") + line("玫瑰", "删除失败", "\n"), 3, 1, false, true},
-		"more listed than failed":  {header + line("迎春花", plantRecord, "增加失败\n") + line("玫瑰", "删除失败", "\n"), 2, 1, false, false},
-		"hidden test only":         {header, 2, 1, false, false},
-		"malformed line":           {header + "\nPublic test: input=迎春花", 2, 1, false, false},
-		"no test count":            {header + line("迎春花", plantRecord, "增加失败\n"), 0, 0, false, false},
+		"self-tested sample":       {header + line("迎春花", plantRecord, "增加失败\n"), 2, 1, true},
+		"sample never self-tested": {header + line("玫瑰", "删除失败", "\n"), 2, 1, false},
+		"and a hidden test":        {header + line("迎春花", plantRecord, "增加失败\n"), 3, 1, false},
+		"and another sample":       {header + line("迎春花", plantRecord, "增加失败\n") + line("玫瑰", "删除失败", "\n"), 3, 1, false},
+		"more listed than failed":  {header + line("迎春花", plantRecord, "增加失败\n") + line("玫瑰", "删除失败", "\n"), 2, 1, false},
+		"hidden test only":         {header, 2, 1, false},
+		"malformed line":           {header + "\nPublic test: input=迎春花", 2, 1, false},
+		"no test count":            {header + line("迎春花", plantRecord, "增加失败\n"), 0, 0, false},
 	} {
 		if got := selfTestsContradicted(tc.feedback, tc.tests, tc.passed, passed); got != tc.contradicted {
 			t.Errorf("%s: contradicted=%v, want %v", name, got, tc.contradicted)
 		}
-		if got := changedWorkspaceShows(tc.feedback, tc.tests, tc.passed, passed, symptoms); got != tc.shown {
-			t.Errorf("%s: shown=%v, want %v", name, got, tc.shown)
-		}
 	}
 }
 
-func TestWorkspaceEvidenceAndItsBound(t *testing.T) {
+// In a problem whose program changes its files, only a failure after a reset
+// judges an answer; the ones before judged nothing, however many.
+func TestOnlyAFailureAfterAResetJudgesAnAnswer(t *testing.T) {
 	c := questionbank.Candidate{ID: 1, Status: "rejected", FilesHash: "h", Ref: questionbank.Ref{RevisionHash: "rev", ContractHash: "contract"}}
 	c.Validations = plantContradiction(c, "run_1")
-	symptoms := WorkspaceSymptoms([]questionbank.Candidate{c}, "single_file")
-	if len(symptoms) != 1 || !symptoms[failingTest{sampleKey("迎春花", plantRecord), "增加失败"}.symptom()] || len(WorkspaceSymptoms([]questionbank.Candidate{c}, "terminal")) != 0 {
-		t.Fatalf("symptoms=%v", symptoms)
+	if !ChangesWorkspace([]questionbank.Candidate{c}, "single_file") || ChangesWorkspace([]questionbank.Candidate{c}, "terminal") || ChangesWorkspace([]questionbank.Candidate{{ID: 2, FilesHash: "h", Validations: c.Validations[2:]}}, "single_file") {
+		t.Fatal("evidence of changed files misread")
 	}
-	// Failures recorded as failed before 2026-12-15, in however many runs,
-	// leave every excuse; each run that excused a failure uses one, whatever
-	// storage kept of its report.
-	legacy := c
-	legacy.Validations = append(slices.Clone(c.Validations), formalRow(c, "run_2", 2, 1, plantFailure), formalRow(c, "run_3", 2, 1, plantFailure))
-	for excuses, want := range map[int]bool{0: true, 1: true, 2: false} {
-		bounded := legacy
-		bounded.Validations = slices.Clone(legacy.Validations)
-		for run := range excuses {
-			row := formalRow(c, fmt.Sprintf("run_excused_%d", run), 2, 1, plantFailure)
-			row.Result, row.Feedback = "unknown", publicText("?token=private https://example.invalid/?token=private")
-			bounded.Validations = append(bounded.Validations, row, row)
-		}
-		if got := excusedRuns(bounded); got != excuses {
-			t.Errorf("%d runs counted as %d", excuses, got)
-		}
-		if got := judgedNothingOnlyRejection(bounded, symptoms); got != want {
-			t.Errorf("after %d excused runs re-admitted=%v, want %v", excuses, got, want)
-		}
+	unreset := c
+	unreset.Validations = append(slices.Clone(c.Validations), formalRow(c, "run_2", 2, 0, "\nPublic test: input=\"玫瑰\" expected=\"删除失败\" actual=\"wrong\""), formalRow(c, "run_3", 2, 1, plantFailure))
+	if !judgedNothingOnlyRejection(unreset, true) || judgedNothingOnlyRejection(unreset, false) || failedFormallyLast(unreset, true) || !failedFormallyLast(unreset, false) {
+		t.Fatal("failures with no reset before them judged the answer")
 	}
-	if failedFormallyLast(questionbank.Candidate{FilesHash: "h", Validations: c.Validations}) {
-		t.Fatal("a contradicted formal failure counted as the code's")
+	if rank, ok := StoredAnswerRank(unreset, "single_file", true); !ok || rank != 7 {
+		t.Fatalf("rank=%d ok=%v", rank, ok)
 	}
-	judged := c
-	judged.Validations = append(append([]questionbank.Validation(nil), c.Validations...), formalRow(c, "run_2", 2, 0, "\nPublic test: input=\"玫瑰\" expected=\"删除失败\" actual=\"wrong\""))
-	if !failedFormallyLast(judged) || judgedNothingOnlyRejection(judged, symptoms) {
-		t.Fatal("a failure nothing explains was excused")
+	if _, ok := StoredAnswerRank(unreset, "terminal", true); ok {
+		t.Fatal("a terminal answer was re-admitted for a single-file problem's evidence")
 	}
-	if rank, ok := StoredAnswerRank(c, "single_file", symptoms); !ok || rank != 7 {
+	judged := unreset
+	after := formalRow(c, "run_4", 2, 1, plantFailure)
+	after.RepositoryReset = true
+	judged.Validations = append(slices.Clone(unreset.Validations), after)
+	if judgedNothingOnlyRejection(judged, true) || !failedFormallyLast(judged, true) {
+		t.Fatal("a failure after a reset did not judge the answer")
+	}
+	// An answer that passed formally and then failed only on changed files
+	// keeps the rank of a formal pass.
+	passed := formalRow(c, "run_0", 2, 2, "")
+	passed.Result = "passed"
+	earlier := unreset
+	earlier.Validations = append([]questionbank.Validation{passed}, unreset.Validations...)
+	if rank, ok := StoredAnswerRank(earlier, "single_file", true); !ok || rank != 1 {
 		t.Fatalf("rank=%d ok=%v", rank, ok)
 	}
 }

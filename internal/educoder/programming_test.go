@@ -462,3 +462,54 @@ func TestExecutionErrorsDoNotEchoUpstreamCredentialMessages(t *testing.T) {
 		}
 	}
 }
+
+// The reset sends what the task page sends for 重置代码仓库, and a refusal the
+// page shows (an exam handed in, a homework closed to late answers) is an
+// error, so no evaluation follows it.
+func TestResetRepositoryPostsTheTaskPageRequest(t *testing.T) {
+	var requests []string
+	var body map[string]any
+	reply := `{"status":0,"message":"success"}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		body = nil
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		fmt.Fprint(w, reply)
+	}))
+	defer server.Close()
+	client := New(server.URL)
+	task := decodeTaskFixture(t, programmingTaskFixture("GAME1", 1))
+	if err := client.ResetRepository(context.Background(), task); err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 1 || requests[0] != "POST /api/myshixuns/MY1/reset_repository.json" {
+		t.Fatalf("requests %v", requests)
+	}
+	if len(body) != 2 || body["challenge_id"] != float64(201) || body["homework_common_id"] != "99" {
+		t.Fatalf("body %v", body)
+	}
+	for _, refusal := range []string{`{"status":-5,"message":"fixture exam"}`, `{"status":0,"data":{"status":7,"message":"fixture closed"}}`} {
+		reply = refusal
+		if err := client.ResetRepository(context.Background(), task); err == nil {
+			t.Fatalf("refusal accepted: %s", refusal)
+		}
+	}
+	reply = `{"status":0,"data":{"status":7}}`
+	if err := client.ResetRepository(context.Background(), task); err != nil {
+		t.Fatalf("a data status without the page's refusal message refused: %v", err)
+	}
+	for _, change := range []func(map[string]any){
+		func(v map[string]any) { v["myshixun"].(map[string]any)["identifier"] = "" },
+		func(v map[string]any) { v["game"].(map[string]any)["myshixun_id"] = 81 },
+		func(v map[string]any) { v["challenge"].(map[string]any)["with_code_file"] = false },
+	} {
+		fixture := programmingTaskFixture("GAME1", 1)
+		change(fixture)
+		sent := len(requests)
+		if err := client.ResetRepository(context.Background(), decodeTaskFixture(t, fixture)); err == nil || len(requests) != sent {
+			t.Fatalf("unbound task reset: err=%v requests=%d", err, len(requests)-sent)
+		}
+	}
+}

@@ -137,3 +137,57 @@ func TestAdapterFormalEvidenceUsesReadBackHash(t *testing.T) {
 		t.Fatalf("evidence=%+v", r)
 	}
 }
+
+// A repository reset rewrites the editor file. The adapter binds what the
+// reset left, so the next save is not taken for a concurrent edit, while an
+// edit after the reset still is.
+func TestAdapterRepositoryResetRebindsTheEditor(t *testing.T) {
+	ctx := context.Background()
+	current := "student code"
+	resets, writes := 0, 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/tasks/g.json":
+			json.NewEncoder(w).Encode(adapterFixture(12))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/myshixuns/instance/reset_repository.json":
+			resets++
+			current = "template"
+			json.NewEncoder(w).Encode(map[string]any{"status": 0})
+		case r.Method != http.MethodGet:
+			writes++
+			http.Error(w, "unexpected write", http.StatusConflict)
+		default:
+			json.NewEncoder(w).Encode(map[string]any{"filename": "main.cpp", "language": "cpp", "content": map[string]any{"content": base64.StdEncoding.EncodeToString([]byte(current))}})
+		}
+	}))
+	defer server.Close()
+	a, _ := NewEducoderAdapter(educoder.New(server.URL))
+	target := Target{"c", 1, "g"}
+	loaded, err := a.Load(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.bindSnapshot(loaded)
+	if err := a.ResetRepository(ctx, target); err != nil || resets != 1 || writes != 0 {
+		t.Fatalf("reset err=%v resets=%d writes=%d", err, resets, writes)
+	}
+	task, err := a.task(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := func() error {
+		// Past the read-back's freshness, the guard reads the editor.
+		a.mu.Lock()
+		delete(a.readAt, "g")
+		a.mu.Unlock()
+		return a.guardEditor(ctx, task, candidate("good").Files[0])
+	}
+	if err := guard(); err != nil {
+		t.Fatalf("the reset's own change taken for a concurrent edit: %v", err)
+	}
+	current = "concurrent user edit"
+	if err := guard(); err == nil || !strings.Contains(err.Error(), "changed concurrently") {
+		t.Fatalf("an edit after the reset was not caught: %v", err)
+	}
+}

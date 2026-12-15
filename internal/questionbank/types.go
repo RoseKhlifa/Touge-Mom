@@ -42,20 +42,24 @@ type Validation struct {
 	CandidateID int64 `json:"candidate_id"`
 	// formal_workspace verifies a particular existing workspace, without
 	// proving that the candidate alone can rebuild it for another account.
-	Kind               string    `json:"kind"`
-	Result             string    `json:"result"`
-	FilesHash          string    `json:"files_hash"`
-	SavedFilesHash     string    `json:"saved_files_hash,omitempty"`
-	SubmittedFilesHash string    `json:"submitted_files_hash,omitempty"`
-	RevisionHash       string    `json:"revision_hash"`
-	ContractHash       string    `json:"contract_hash"`
-	Feedback           string    `json:"feedback,omitempty"`
-	RunID              string    `json:"run_id,omitempty"`
-	Terminal           bool      `json:"terminal"`
-	Complete           bool      `json:"complete"`
-	TestCount          int       `json:"test_count"`
-	PassedCount        int       `json:"passed_count"`
-	CreatedAt          time.Time `json:"created_at"`
+	Kind               string `json:"kind"`
+	Result             string `json:"result"`
+	FilesHash          string `json:"files_hash"`
+	SavedFilesHash     string `json:"saved_files_hash,omitempty"`
+	SubmittedFilesHash string `json:"submitted_files_hash,omitempty"`
+	RevisionHash       string `json:"revision_hash"`
+	ContractHash       string `json:"contract_hash"`
+	Feedback           string `json:"feedback,omitempty"`
+	RunID              string `json:"run_id,omitempty"`
+	Terminal           bool   `json:"terminal"`
+	Complete           bool   `json:"complete"`
+	TestCount          int    `json:"test_count"`
+	PassedCount        int    `json:"passed_count"`
+	// RepositoryReset marks a formal evaluation that followed a reset of the
+	// level's experiment repository (educoder.Client.ResetRepository), so it
+	// read the data files as the platform shipped them.
+	RepositoryReset bool      `json:"repository_reset,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
 }
 
 // RunRecord is local orchestration state, separate from the reusable bank. Data

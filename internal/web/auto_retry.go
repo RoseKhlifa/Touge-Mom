@@ -28,13 +28,6 @@ var autoRetryDelays = []time.Duration{10 * time.Minute, 20 * time.Minute, 40 * t
 
 var autoRetryMax = len(autoRetryDelays)
 
-// workspaceResetWait is the least wait before retrying a level that stopped
-// because its program changed the data files in its Educoder workspace: the
-// platform restores them once the workspace has been left unused for about an
-// hour (observed 2026-12-14), and a retry within that hour would meet the
-// changed files again.
-const workspaceResetWait = 90 * time.Minute
-
 // autoRetryWindow bounds how late a due retry may still start: the owner must
 // have a live session to run it, so a retry that is many hours late would act
 // on stale intent.
@@ -67,8 +60,9 @@ type retryHomeworkState struct {
 
 // platformStop reports a level stopped by the platform rather than by the
 // answer: the consumer categories that already tell the user to simply run it
-// again (platform busy, platform unavailable, retry later, a workspace the
-// level's program changed).
+// again (platform busy, platform unavailable, retry later, a level whose
+// program changes its data files and whose run could not evaluate it on
+// restored files; the next run resets the code repository first).
 func platformStop(status, reason string) bool {
 	switch levelCategory(status, reason) {
 	case "platform_busy", "platform_unavailable", "retry_later", "workspace_changed":
@@ -84,33 +78,6 @@ func levelCategory(status, reason string) string {
 		code = status
 	}
 	return consumerReasonCodes[code]
-}
-
-// workspaceChangedStop reports a result in which some level stopped because
-// its program changed the files in its workspace.
-func workspaceChangedStop(raw json.RawMessage) bool {
-	var top struct {
-		retryBatchState
-		Homeworks []retryHomeworkState `json:"homeworks"`
-	}
-	if len(raw) == 0 || json.Unmarshal(raw, &top) != nil {
-		return false
-	}
-	batches := []*retryBatchState{&top.retryBatchState}
-	for _, h := range top.Homeworks {
-		batches = append(batches, h.Result)
-	}
-	for _, b := range batches {
-		if b == nil {
-			continue
-		}
-		for _, l := range b.Levels {
-			if levelCategory(l.Status, l.ReasonCode) == "workspace_changed" {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // homeworkPlatformOnly: some level was stopped by the platform, and every
@@ -218,11 +185,7 @@ func withAutoRetryPlan(out jobs.Outcome, attempt int) jobs.Outcome {
 	if attempt < 1 || attempt > len(autoRetryDelays) {
 		return out
 	}
-	delay := autoRetryDelays[attempt-1]
-	if workspaceChangedStop(out.Result) {
-		delay = max(delay, workspaceResetWait)
-	}
-	plan := autoRetryPlan{NextAt: autoRetryNow().UTC().Add(delay).Truncate(time.Second), Attempt: attempt, Max: len(autoRetryDelays)}
+	plan := autoRetryPlan{NextAt: autoRetryNow().UTC().Add(autoRetryDelays[attempt-1]).Truncate(time.Second), Attempt: attempt, Max: len(autoRetryDelays)}
 	out.Result = annotateAutoRetry(out.Result, plan)
 	return out
 }

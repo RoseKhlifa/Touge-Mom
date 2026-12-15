@@ -277,6 +277,40 @@ func (a *EducoderAdapter) StartRuntime(ctx context.Context, target Target, servi
 	return a.Client.StartRuntime(ctx, task, service)
 }
 
+// ResetRepository resets the level's experiment repository to its initial
+// state (educoder.Client.ResetRepository). The reset rewrites the editor files
+// too, so the files it left are bound as this run's own read, which the next
+// save checks against.
+func (a *EducoderAdapter) ResetRepository(ctx context.Context, target Target) error {
+	t, err := a.task(ctx, target)
+	if err != nil {
+		return err
+	}
+	if t.Kind() != educoder.TaskKindProgramming || t.IsTerminalTask() || t.IsHadoopWorkspaceTask() {
+		return errors.New("only a code level's repository is reset")
+	}
+	if err := a.Client.ResetRepository(ctx, t); err != nil {
+		return err
+	}
+	for _, path := range t.CodePaths() {
+		current, err := a.Client.ReadCodeFile(ctx, t, path)
+		if err != nil {
+			return err
+		}
+		a.mu.Lock()
+		if a.expected == nil {
+			a.expected = map[string]map[string]string{}
+		}
+		if a.expected[t.Game.Identifier] == nil {
+			a.expected[t.Game.Identifier] = map[string]string{}
+		}
+		a.expected[t.Game.Identifier][path] = problem.HashContent(current.Content)
+		a.mu.Unlock()
+		a.markRead(t.Game.Identifier, path)
+	}
+	return nil
+}
+
 func (a *EducoderAdapter) SelfTest(ctx context.Context, target Target, file problem.SolutionFile, input, expected string) (SelfTest, error) {
 	if a.hasTerminalBinding(target.Game) {
 		// Terminal scripts execute in a live workspace: always re-check the
