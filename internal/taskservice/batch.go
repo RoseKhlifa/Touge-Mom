@@ -694,6 +694,11 @@ func batchFailureReason(r *Result, err error) string {
 	}
 	var imageErr *educoder.QuestionImageError
 	if errors.As(err, &imageErr) {
+		// Its kind says whether a retry can help (objective_image_unavailable)
+		// or the image is out of reach (the others).
+		if strings.HasPrefix(imageErr.Kind, "objective_image_") {
+			return imageErr.Kind
+		}
 		return "objective_image_unavailable"
 	}
 	var quotaErr *educoder.GraphicEnvironmentQuotaError

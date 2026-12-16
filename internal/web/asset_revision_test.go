@@ -24,7 +24,7 @@ func TestEntryAndAPISignalSameRevisionAndChangeWhenEntryChanges(t *testing.T) {
 	cfg.StaticDir = dir
 	s := NewServer(cfg)
 	page := httptest.NewRecorder()
-	s.ServeHTTP(page, httptest.NewRequest("GET", "/", nil))
+	s.ServeHTTP(page, httptest.NewRequest("GET", workbenchPath, nil))
 	revision := page.Header().Get("X-App-Asset-Revision")
 	if len(revision) != 16 || !strings.Contains(page.Body.String(), `content="`+revision+`"`) || !strings.Contains(page.Body.String(), `__asset=`+revision) {
 		t.Fatal("document failed to bind entry revision")
@@ -38,7 +38,7 @@ func TestEntryAndAPISignalSameRevisionAndChangeWhenEntryChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	updated := httptest.NewRecorder()
-	NewServer(cfg).ServeHTTP(updated, httptest.NewRequest("GET", "/", nil))
+	NewServer(cfg).ServeHTTP(updated, httptest.NewRequest("GET", workbenchPath, nil))
 	if updated.Header().Get("X-App-Asset-Revision") == revision || updated.Header().Get("ETag") == page.Header().Get("ETag") {
 		t.Fatal("entry cache failed to change with application")
 	}

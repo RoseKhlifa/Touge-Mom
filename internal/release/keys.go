@@ -1,4 +1,4 @@
-package update
+package release
 
 import (
 	"crypto/ecdsa"
@@ -28,7 +28,9 @@ dFFjysOPp3l6vz+74D5Lk8zCVoUrd+E8VRHRFj8pZeRQc5EB8hcFDQz3Rg==
 
 var trustedKeys = mustParseKeys(trustedKeyPEMs)
 
-// TrustedKeys returns the keys a manifest's signature is checked with.
+// TrustedKeys returns the keys a manifest's signature is checked with: by the
+// client before it updates, by the release workflow before it publishes and
+// by the website before it offers the downloads.
 func TrustedKeys() []*ecdsa.PublicKey { return append([]*ecdsa.PublicKey(nil), trustedKeys...) }
 
 func mustParseKeys(pems []string) []*ecdsa.PublicKey {

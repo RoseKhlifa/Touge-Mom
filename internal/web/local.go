@@ -39,7 +39,21 @@ type platformStore struct{}
 // needs the model stops with needs_provider.
 const jobsRequireModel = false
 
+// publishCauses is true in the single-user build: the student owns the
+// program and its records, so behind a reason the pages can only call
+// generic (service_followup) they also get the code that caused it, to see
+// and to quote when they report the problem. The hosted service keeps its
+// internal codes to its operators.
+const publishCauses = true
+
 type hostedCaches struct{}
+
+// workbenchPath is the address of the workbench's page: the single-user
+// build serves nothing else.
+const workbenchPath = "/"
+
+// servePage serves the pages only the hosted service has.
+func (s *Server) servePage(http.ResponseWriter, *http.Request) bool { return false }
 
 func (s *Server) handleHostedAPI(http.ResponseWriter, *http.Request, string) bool { return false }
 

@@ -33,6 +33,7 @@ import (
 	buildinfo "educoder-cli"
 	"educoder-cli/desktop/update"
 	"educoder-cli/internal/localapp"
+	"educoder-cli/internal/release"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -310,7 +311,7 @@ func run(webDir, dataDir string) error {
 	// which places it in a staged rollout, comes from the service.
 	var upd *updates
 	if sources := updateSources(); len(sources) > 0 {
-		feed := &update.Feed{Sources: sources, Keys: update.TrustedKeys(), Kind: update.Kind(runtime.GOOS, runtime.GOARCH), CacheDir: updateCacheDir(dataDir), InstallID: func() string {
+		feed := &update.Feed{Sources: sources, Keys: release.TrustedKeys(), Kind: update.Kind(runtime.GOOS, runtime.GOARCH), CacheDir: updateCacheDir(dataDir), InstallID: func() string {
 			if local != nil {
 				return local.InstallID()
 			}
@@ -406,9 +407,9 @@ func run(webDir, dataDir string) error {
 // updateSources are the addresses of the update manifest, tried in order;
 // none turns the updater off. TOUGEMOM_UPDATE_URL points a build at a test
 // feed, or turns updates off with "off". Without it only packages look for
-// updates, and only those that carry the update keys (update/keys.go).
+// updates, and only those that carry the update keys (internal/release/keys.go).
 func updateSources() []string {
-	if len(update.TrustedKeys()) == 0 {
+	if len(release.TrustedKeys()) == 0 {
 		return nil
 	}
 	switch env := strings.TrimSpace(os.Getenv("TOUGEMOM_UPDATE_URL")); {
@@ -419,7 +420,7 @@ func updateSources() []string {
 	case !packaged:
 		return nil
 	}
-	return []string{update.ManifestURL(update.DefaultBaseURL), update.GitHubManifestURL}
+	return release.Sources()
 }
 
 // fit returns the size a window side should have on a screen side of avail:

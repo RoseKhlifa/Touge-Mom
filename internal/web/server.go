@@ -228,6 +228,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleAPI(w, r, requestID)
 		return
 	}
+	if s.servePage(w, r) {
+		return
+	}
 	s.static.ServeHTTP(w, r)
 }
 

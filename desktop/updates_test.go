@@ -14,6 +14,7 @@ import (
 
 	"educoder-cli/desktop/update"
 	"educoder-cli/internal/localapp"
+	"educoder-cli/internal/release"
 
 	"github.com/wailsapp/wails/v3/pkg/updater"
 )
@@ -60,7 +61,10 @@ func (f *fakeEngine) Restart(context.Context) error {
 func offer(version string) *updater.Release {
 	return &updater.Release{
 		Version: version, Notes: "## 新功能", Artifact: updater.Artifact{Filename: "TougeMom-" + version + "-windows-amd64.exe", Size: 1234},
-		Metadata: map[string]any{update.MetaRequired: false, update.MetaReleasePage: "https://github.com/RoseKhlifa/Touge-Mom/releases/tag/v" + version},
+		Metadata: map[string]any{
+			update.MetaRequired: false, update.MetaReleasePage: "https://github.com/RoseKhlifa/Touge-Mom/releases/tag/v" + version,
+			update.MetaHistory: []release.HistoryEntry{{Version: version, Date: "2026-12-20", Title: "新版本", Notes: "## 新功能"}},
+		},
 	}
 }
 
@@ -127,6 +131,7 @@ func TestAnUpdateIsDownloadedAndInstalledWithARestart(t *testing.T) {
 	u.checkOnce(context.Background(), originStart)
 	s := u.Status()
 	if s.State != "available" || s.Version != "0.1.210" || s.Notes != "## 新功能" || s.ReleasePage == "" || s.Current != "0.1.203" || s.Total != 1234 ||
+		len(s.History) != 1 || s.History[0].Title != "新版本" ||
 		s.Check != 1 || s.Origin != originStart || e.downloads != 0 || e.manual[0] {
 		t.Fatalf("status %+v downloads %d", s, e.downloads)
 	}

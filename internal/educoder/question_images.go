@@ -150,6 +150,12 @@ func questionAttachmentPath(u *url.URL) bool {
 	return strings.HasPrefix(u.Path, "/api/attachments/") && len(u.Path) > len("/api/attachments/")
 }
 
+// trustedQuestionImageURL accepts the places Educoder keeps question images:
+// any host of its own domain, since it moves them between CDNs (in December
+// 2026 to prod-attachments-cdn.educoder.net, which a list of exact hosts
+// turned away, so every question with an image stopped), and the Aliyun
+// bucket it used before. Whatever the host, the request carries no
+// credentials and reaches only public addresses (questionImageTransport).
 func trustedQuestionImageURL(u *url.URL) bool {
 	if u == nil || u.Scheme != "https" || u.User != nil || u.Fragment != "" || u.Opaque != "" || u.Port() != "" || u.Hostname() != u.Host || strings.Contains(u.Path, "\\") || path.Clean(u.Path) != u.Path || len(u.String()) > 8192 {
 		return false
@@ -158,11 +164,8 @@ func trustedQuestionImageURL(u *url.URL) bool {
 	if strings.Contains(escaped, "%2f") || strings.Contains(escaped, "%5c") || strings.Contains(escaped, "%25") {
 		return false
 	}
-	switch u.Host {
-	case "data.educoder.net", "ali-cdn.educoder.net", "public.educoder.net", "www.educoder.net", "prod-attachments.oss-accelerate.aliyuncs.com":
-		return true
-	}
-	return false
+	host := strings.ToLower(u.Host)
+	return host == "educoder.net" || strings.HasSuffix(host, ".educoder.net") || host == "prod-attachments.oss-accelerate.aliyuncs.com"
 }
 
 var questionImageTransport = func() *http.Transport {

@@ -1,4 +1,4 @@
-package update
+package release
 
 import (
 	"bytes"
@@ -31,6 +31,23 @@ const (
 	maxMirrors        = 5
 )
 
+// Where releases are published.
+const (
+	// DefaultBaseURL is the Cloudflare R2 bucket's address for 头歌妈妈.
+	DefaultBaseURL = "https://update.touge.mom/touge-mom"
+	// GitHubManifestURL is the copy of the manifest attached to the newest
+	// GitHub release, used when R2 cannot be reached.
+	GitHubManifestURL = "https://github.com/RoseKhlifa/Touge-Mom/releases/latest/download/update-manifest.json"
+)
+
+// ManifestURL is the stable manifest under a base address such as
+// DefaultBaseURL; its signature is at the same address followed by ".sig".
+func ManifestURL(base string) string { return strings.TrimRight(base, "/") + "/stable/manifest.json" }
+
+// Sources are the addresses of the published manifest, in the order to try
+// them.
+func Sources() []string { return []string{ManifestURL(DefaultBaseURL), GitHubManifestURL} }
+
 // The kinds of installation, each updated with its own program.
 const (
 	// FileWindowsAMD64 and FileWindowsARM64 are the Windows program, which
@@ -47,6 +64,22 @@ var AssetNames = map[string]string{
 	FileWindowsAMD64: "TougeMom-%s-windows-amd64.exe",
 	FileWindowsARM64: "TougeMom-%s-windows-arm64.exe",
 	FileMacOS:        "TougeMom-%s-macos.zip",
+}
+
+// The installers a computer without 头歌妈妈 starts from, which the website
+// offers for download; an installation updates with its program above.
+const (
+	// InstallerWindows installs for the current user, on x64 and ARM64.
+	InstallerWindows = "windows-setup"
+	// InstallerMacOS is a disk image of 头歌妈妈.app, universal.
+	InstallerMacOS = "macos-dmg"
+)
+
+// InstallerNames maps each installer to the name of its file in a release;
+// %s is the version.
+var InstallerNames = map[string]string{
+	InstallerWindows: "TougeMom-%s-windows-setup.exe",
+	InstallerMacOS:   "TougeMom-%s-macos.dmg",
 }
 
 // Manifest describes the newest release on a channel.
@@ -72,9 +105,17 @@ type Manifest struct {
 	// Mirrors are the base URLs the files are downloaded from, in order.
 	Mirrors []string        `json:"mirrors"`
 	Files   map[string]File `json:"files"`
+	// Installers are the installers by kind (InstallerNames), listed since
+	// 0.1.220 for the website; clients update with Files and pass them over.
+	Installers map[string]File `json:"installers,omitempty"`
+	// History, since 0.1.220, is the newest part of the version history
+	// (history.md) up to this release, newest first: an update window lists
+	// every version between the running one and this, and the website shows
+	// it. Changes reads it.
+	History []HistoryEntry `json:"history,omitempty"`
 }
 
-// File is one program of a release.
+// File is one file of a release.
 type File struct {
 	Name   string `json:"name"`
 	Size   int64  `json:"size"`
@@ -171,7 +212,17 @@ func (m *Manifest) Validate() error {
 	if len(m.Files) == 0 {
 		return fmt.Errorf("manifest lists no files")
 	}
-	for kind, file := range m.Files {
+	if err := checkFiles(m.Files); err != nil {
+		return err
+	}
+	if err := checkFiles(m.Installers); err != nil {
+		return fmt.Errorf("installers: %w", err)
+	}
+	return checkHistory(m.History, &version)
+}
+
+func checkFiles(files map[string]File) error {
+	for kind, file := range files {
 		if !keyPattern.MatchString(kind) {
 			return fmt.Errorf("invalid file kind %q", kind)
 		}
@@ -194,13 +245,19 @@ func (m *Manifest) ParsedVersion() Version {
 	return v
 }
 
-// URLs lists where the file of a kind of installation can be downloaded, in
-// the mirrors' order.
+// URLs lists where the program of a kind of installation can be downloaded,
+// in the mirrors' order.
 func (m *Manifest) URLs(kind string) []string {
 	file, ok := m.Files[kind]
 	if !ok {
 		return nil
 	}
+	return m.Locations(file)
+}
+
+// Locations lists where a file of the release can be downloaded, in the
+// mirrors' order.
+func (m *Manifest) Locations(file File) []string {
 	out := make([]string, 0, len(m.Mirrors))
 	for _, mirror := range m.Mirrors {
 		out = append(out, mirror+url.PathEscape(file.Name))

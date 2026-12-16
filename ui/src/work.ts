@@ -2,7 +2,7 @@
 // the course lists and the task records. Nothing here talks to the service.
 import type { AnswerJob, Course, Exercise, Homework, ProgressItem } from '../../web/src/types';
 import { jobHomeworks, partitionServiceJobs, pendingJob, serviceJob, serviceStatus } from '../../web/src/jobs';
-import { progressTone, reasonText } from '../../web/src/progress';
+import { knownReasonText, progressTone } from '../../web/src/progress';
 import { deadlineAt, homeworkComplete, pastDeadline } from './format';
 
 export type MarkState = 'ok' | 'now' | 'warn' | 'todo' | 'past';
@@ -10,6 +10,20 @@ export type CellState = 'ok' | 'now' | 'warn' | '';
 export interface Cell { state: CellState; title: string; detail: string }
 
 const educoder = 'https://www.educoder.net';
+
+/**
+ * whyText says why a level or an assignment is unfinished: its reason's own
+ * line, or, for a reason the page cannot name, that it went wrong and the
+ * code behind it. The program is the student's, and no one else looks at
+ * its records, so it never says someone is following it up.
+ */
+export function whyText(item?: Pick<ProgressItem, 'reason' | 'cause'>): string {
+  if (!item?.reason && !item?.cause) return '';
+  const known = knownReasonText(item.reason);
+  if (known) return known;
+  const code = item.cause && /^[a-z][a-z0-9_]{0,63}$/.test(item.cause) ? `（原因代码 ${item.cause}）` : '';
+  return `出错停下了${code}，可以直接重试；还不行请到 GitHub 反馈`;
+}
 
 /** The tasks on the page now: under way or waiting for the student; the rest is history. */
 export const currentJobs = (jobs: AnswerJob[]): AnswerJob[] => partitionServiceJobs(jobs).current;
@@ -47,7 +61,7 @@ export function attention(jobs: AnswerJob[], course: string): Map<string, string
     for (const item of jobHomeworks(job)) {
       if (progressTone(item.status) !== 'support') continue;
       if (item.course && item.course !== course) continue;
-      const reason = reasonText(item.reason) || '这次没做完';
+      const reason = whyText(item) || '这次没做完';
       // A row with an id names its assignment; only one without goes by its
       // title, which another course may share.
       const title = String(item.title ?? '').trim();
@@ -130,7 +144,7 @@ export function homeworkView(course: string, homework: Homework, jobs: AnswerJob
     const tone = progressTone(item.status);
     if (tone === 'completed') return { mark: 'ok', reason: '', done: total, total };
     if (tone === 'processing') return { mark: 'now', reason: '', done, total };
-    if (tone === 'support') return { mark: 'warn', reason: reasonText(item.reason) || '这次没做完', done, total };
+    if (tone === 'support') return { mark: 'warn', reason: whyText(item) || '这次没做完', done, total };
     return { mark: 'todo', reason: '', done, total };
   }
   if (job && !items.length && homeworkOpen(homework)) return { mark: startedOn(job, homework) ? 'now' : 'todo', reason: '', done, total };
@@ -157,12 +171,18 @@ export function countCells(view: HomeworkView): { cells: CellState[]; note: stri
 export function levelCells(item: ProgressItem, active: boolean): Cell[] {
   const levels = item.levels ?? [];
   if (levels.length) {
+    // Where the task stopped, for the levels after it that it never reached.
+    const stop = levels.find(level => progressTone(level.status) === 'support' && level.reason !== 'not_reached');
     return levels.map((level, index) => {
       const tone = progressTone(level.status);
-      const state: CellState = tone === 'completed' ? 'ok' : tone === 'processing' && active ? 'now' : tone === 'support' || tone === 'processing' ? 'warn' : '';
       const title = level.title?.trim() || `第 ${level.position ?? index + 1} 关`;
+      if (level.reason === 'not_reached') {
+        // Not a failure: the task stopped before it, at the level marked.
+        return { state: '', title, detail: stop?.position ? `还没做：这次停在了第 ${stop.position} 关` : '这次还没做到这关' };
+      }
+      const state: CellState = tone === 'completed' ? 'ok' : tone === 'processing' && active ? 'now' : tone === 'support' || tone === 'processing' ? 'warn' : '';
       const detail = state === 'ok' ? (level.status === 'skipped' ? '之前已满分' : '满分') : state === 'now' ? '正在做'
-        : state === 'warn' ? reasonText(level.reason) || '这次没做完' : '还没做';
+        : state === 'warn' ? whyText(level) || '这次没做完' : '还没做';
       return { state, title, detail };
     });
   }
@@ -186,8 +206,8 @@ export function itemMark(item: ProgressItem, active: boolean): MarkState {
 /** The first reason a task gave inside one assignment, for its row. */
 export function itemReason(item: ProgressItem, active: boolean): string {
   if (active && progressTone(item.status) !== 'support') return '';
-  const level = (item.levels ?? []).find(value => progressTone(value.status) === 'support');
-  const reason = reasonText(level?.reason || item.reason);
+  const level = (item.levels ?? []).find(value => progressTone(value.status) === 'support' && value.reason !== 'not_reached');
+  const reason = whyText(level?.reason || level?.cause ? level : item);
   if (!reason) return '';
   return level?.position ? `第 ${level.position} 关：${reason}` : reason;
 }

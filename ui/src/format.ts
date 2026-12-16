@@ -1,4 +1,4 @@
-import type { Homework, LocalAccount, LocalCloudState, ModelTestResult } from '../../web/src/types';
+import type { Homework, LocalAccount, LocalCloudState, ModelTestResult, ReleaseHistoryEntry } from '../../web/src/types';
 
 /** beijing reads the wall clock the service runs on, whatever the computer says. */
 export function beijing(now = new Date()): { month: string; day: string; weekday: string; hour: number } {
@@ -32,6 +32,36 @@ export function dateOf(value?: string): string {
   const parts = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(new Date(at));
   const field = (type: string): string => parts.find(part => part.type === type)?.value || '';
   return `${field('year')}年${field('month')}月${field('day')}日`;
+}
+
+/** 2026年12月16日 from a history's 2026-12-16; '' when there is none. */
+export function historyDate(date: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  return match ? `${match[1]}年${Number(match[2])}月${Number(match[3])}日` : '';
+}
+
+/** Orders versions like 0.1.99 < 0.1.220: negative when a is older than b. */
+export function compareVersions(a: string, b: string): number {
+  const left = a.split('.').map(Number), right = b.split('.').map(Number);
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    const diff = (left[i] || 0) - (right[i] || 0);
+    if (diff) return diff;
+  }
+  return 0;
+}
+
+/**
+ * The versions the window lists, newest first: those an update brings after
+ * the running one, then the history built into the program, each once.
+ */
+export function mergeHistory(current: string, builtIn: ReleaseHistoryEntry[], newer: ReleaseHistoryEntry[]): ReleaseHistoryEntry[] {
+  const seen = new Set<string>(), out: ReleaseHistoryEntry[] = [];
+  for (const entry of [...newer.filter(item => !current || compareVersions(item.version, current) > 0), ...builtIn]) {
+    if (seen.has(entry.version)) continue;
+    seen.add(entry.version);
+    out.push(entry);
+  }
+  return out.sort((a, b) => compareVersions(b.version, a.version));
 }
 
 /** 12月15日 09:30:12, Beijing time, for a single call of the model; '' when unknown. */

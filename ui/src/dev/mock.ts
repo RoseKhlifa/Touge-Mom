@@ -4,8 +4,8 @@
 // Only development builds contain this file.
 import { ApiRequestError, type EducoderApi, type WechatLoginResult, type WechatLoginStart } from '../../../web/src/api';
 import type {
-  AccountChange, AnswerJob, Course, Exercise, Homework, JobList, JobRequest, LocalAccount, LocalSettings, LocalSettingsUpdate, LocalUpdate, ModelList, ModelTestResult, ProgressItem,
-  QuestionSpending, ResumeStatus, SignInChoice, SpendingCall, User,
+  AccountChange, AnswerJob, Course, Exercise, Homework, JobList, JobRequest, LocalAccount, LocalHistory, LocalSettings, LocalSettingsUpdate, LocalUpdate, ModelList, ModelTestResult, ProgressItem,
+  QuestionSpending, ReleaseHistoryEntry, ResumeStatus, SignInChoice, SpendingCall, User,
 } from '../../../web/src/types';
 
 type Mark = 'ok' | 'warn' | '';
@@ -30,6 +30,19 @@ const starts: Record<string, Record<number, string>> = {
   run: { 201: 'ooooo', 101: 'oooooo', 301: 'oooooooo', 202: 'oowo', 102: 'oo___' },
   nokey: { 101: 'oooooo' },
 };
+
+// The versions built into the sample program (0.1.209), and the two after it
+// that the sample update brings.
+const updateNotes = '头歌评测排队很久的时候，不再卡在同一关。\n\n## 修复\n\n- 评测排队太久时，先做后面的关，过一会儿再回来重试。\n- 关掉窗口再打开，正在做的作业接着做，不会从头再查一遍。\n\n## 改进\n\n- 设置改成窗口，按类别分页，**花费上限**单独一页。';
+const newerHistory: ReleaseHistoryEntry[] = [
+  { version: '0.1.211', date: '2026-12-15', title: '评测排队太久时先做后面的关', notes: updateNotes },
+  { version: '0.1.210', date: '2026-12-13', title: '题目图片能读了', notes: '这一版修好了读不到题目图片的问题：\n\n- 头歌把题目里的图片搬到了新的地址，带图片的选择题能做了。\n- 停下的关写清楚了原因。' },
+];
+const builtInHistory: ReleaseHistoryEntry[] = [
+  { version: '0.1.209', date: '2026-12-11', title: '每道题的花费上限和花费记录', notes: '这一版改了花费上限，加了花费记录：\n\n- 花费上限改成按“每道题”算，默认每道题最多 0.5 元。\n- “设置 → 花费”下面新加了花费记录。\n  - 点开一道题，能看到每一次请 AI 做的时间、模型和花费。' },
+  { version: '0.1.208', date: '2026-12-10', title: '按 QQ 的习惯调整了登录', notes: '这一版按 QQ 的习惯调整了登录：\n\n### 账号\n\n- 账号框的下拉列表显示登录时填的手机号。\n- 选中记住了密码的账号，密码框会自己填好。' },
+  { version: '0.1.207', date: '2026-12-09', title: '第一个正式版本', notes: '头歌妈妈桌面客户端的第一个正式版本，Windows 和 macOS 都能用。\n\n- 用头歌账号登录，挑一门课或者一次做完全部。\n- 每一关先查云端题库，有答案的直接用。' },
+];
 
 const sleep = (ms: number): Promise<void> => new Promise(resolve => window.setTimeout(resolve, ms));
 const iso = (msAgo: number): string => new Date(Date.now() - msAgo).toISOString();
@@ -81,10 +94,10 @@ export function sampleApi(scene: string): EducoderApi {
     autoUpdate: true,
     background: { notify: true, keepAwake: true, closeToTray: true, noticesOff: false },
     update: {
-      state: scene === 'run' ? 'ready' : scene === 'update' ? 'available' : 'idle', current: '0.1.209', version: scene === 'run' || scene === 'update' ? '0.1.210' : '',
+      state: scene === 'run' ? 'ready' : scene === 'update' ? 'available' : 'idle', current: '0.1.209', version: scene === 'run' || scene === 'update' ? '0.1.211' : '',
       published: scene === 'run' || scene === 'update' ? '2026-12-15T08:00:00Z' : '', stage: '', check: scene === 'update' ? 1 : 0, origin: scene === 'update' ? 'start' : '', restarting: false,
-      notes: '头歌评测排队很久的时候，不再卡在同一关。\n\n## 修复\n\n- 评测排队太久时，先做后面的关，过一会儿再回来重试。\n- 关掉窗口再打开，正在做的作业接着做，不会从头再查一遍。\n\n## 改进\n\n- 设置改成窗口，按类别分页，**花费上限**单独一页。',
-      releasePage: 'https://github.com/RoseKhlifa/Touge-Mom/releases/tag/v0.1.210', required: false, written: 0, total: scene === 'run' || scene === 'update' ? 30_452_736 : 0, reason: '', result: null,
+      notes: updateNotes, history: scene === 'run' || scene === 'update' ? newerHistory : [],
+      releasePage: 'https://github.com/RoseKhlifa/Touge-Mom/releases/tag/v0.1.211', required: false, written: 0, total: scene === 'run' || scene === 'update' ? 30_452_736 : 0, reason: '', result: null,
     },
   };
 
@@ -335,6 +348,7 @@ export function sampleApi(scene: string): EducoderApi {
       return copy(local);
     },
     async localUpdate(): Promise<LocalUpdate> { return copy(local.update!); },
+    async localHistory(): Promise<LocalHistory> { await sleep(150); return { current: local.version, entries: copy(builtInHistory) }; },
     async checkUpdate(): Promise<LocalUpdate> {
       const update = local.update!;
       if (update.state === 'downloading' || update.state === 'ready') return copy(update);

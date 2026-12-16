@@ -14,6 +14,7 @@ import (
 
 	"educoder-cli/desktop/update"
 	"educoder-cli/internal/localapp"
+	"educoder-cli/internal/release"
 
 	"github.com/wailsapp/wails/v3/pkg/updater"
 )
@@ -230,6 +231,7 @@ func (u *updates) checkOnce(ctx context.Context, origin string) {
 func (u *updates) describe(s *localapp.UpdateStatus, rel *updater.Release, manual bool, now time.Time) {
 	required, _ := rel.Metadata[update.MetaRequired].(bool)
 	page, _ := rel.Metadata[update.MetaReleasePage].(string)
+	s.History, _ = rel.Metadata[update.MetaHistory].([]release.HistoryEntry)
 	s.Version, s.Notes, s.ReleasePage, s.Required, s.Total = rel.Version, rel.Notes, page, required, rel.Artifact.Size
 	if !rel.PublishedAt.IsZero() {
 		published := rel.PublishedAt

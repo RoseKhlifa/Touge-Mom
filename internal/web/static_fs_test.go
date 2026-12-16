@@ -38,7 +38,7 @@ func TestStaticServesAViteBuild(t *testing.T) {
 		handler.ServeHTTP(rec, req)
 		return rec
 	}
-	page := get("/")
+	page := get(workbenchPath)
 	body := page.Body.String()
 	if page.Code != http.StatusOK || page.Header().Get("Cache-Control") != "no-cache" || !strings.Contains(body, `name="app-version"`) || !strings.Contains(body, `src="/assets/index-AbC123de.js"`) {
 		t.Fatalf("index: %d %q %s", page.Code, page.Header().Get("Cache-Control"), body)
@@ -98,7 +98,7 @@ func TestStaticServesAnEmbeddedInterface(t *testing.T) {
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		return rec
 	}
-	page := get("/")
+	page := get(workbenchPath)
 	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `./dist/app.js?__asset=`) || !strings.Contains(page.Body.String(), `name="app-version"`) {
 		t.Fatalf("index: %d %s", page.Code, page.Body.String())
 	}

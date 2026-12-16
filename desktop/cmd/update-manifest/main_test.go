@@ -9,11 +9,12 @@ import (
 	"encoding/pem"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
-	"educoder-cli/desktop/update"
+	"educoder-cli/internal/release"
 )
 
 // The release workflow's steps: build from the release files, sign, verify
@@ -57,12 +58,29 @@ func TestTheReleaseWorkflowBuildsSignsAndChecksAManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(manifest)
-	m, err := update.ParseManifest(data)
+	m, err := release.ParseManifest(data)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(m.Files) != 3 || m.Files[update.FileWindowsARM64].Size != 5 || m.Notes != "## 新功能\n\n- 自动更新" || m.Mirrors[0] != "https://update.touge.mom/touge-mom/releases/v0.1.210/" || m.Rollout != nil {
+	if len(m.Files) != 3 || m.Files[release.FileWindowsARM64].Size != 5 || m.Notes != "## 新功能\n\n- 自动更新" || m.Mirrors[0] != "https://update.touge.mom/touge-mom/releases/v0.1.210/" || m.Rollout != nil {
 		t.Fatalf("manifest %+v", m)
+	}
+	// The version history up to the release goes with it, from history.md.
+	if want := release.ForManifest(release.History(), m.ParsedVersion()); len(want) == 0 || !slices.Equal(m.History, want) {
+		t.Fatalf("history %+v, want %+v", m.History, want)
+	}
+	// The installers present are listed for the website; one missing is no
+	// reason to hold back the update.
+	if setup := m.Installers[release.InstallerWindows]; len(m.Installers) != 1 || setup.Name != "TougeMom-0.1.210-windows-setup.exe" || setup.Size != int64(len("installer, not an update")) {
+		t.Fatalf("installers %+v", m.Installers)
+	}
+	write("TougeMom-0.1.210-macos.dmg", "disk image")
+	if err := run(buildArgs, &out, trusted); err != nil {
+		t.Fatal(err)
+	}
+	data, _ = os.ReadFile(manifest)
+	if m, err = release.ParseManifest(data); err != nil || len(m.Installers) != 2 || m.Installers[release.InstallerMacOS].Size != int64(len("disk image")) {
+		t.Fatalf("installers %+v: %v", m.Installers, err)
 	}
 
 	if err := run([]string{"sign", "--in", manifest, "--out", sig, "--key-file", keyFile}, &out, trusted); err != nil {
@@ -99,28 +117,40 @@ func TestTheReleaseWorkflowBuildsSignsAndChecksAManifest(t *testing.T) {
 	}
 }
 
+// notes prints a version's notes from the version history, for its tag.
+func TestNotesComeFromTheVersionHistory(t *testing.T) {
+	newest := release.History()[0]
+	var out bytes.Buffer
+	if err := run([]string{"notes", "--version", newest.Version}, &out, nil); err != nil || out.String() != newest.Notes+"\n" {
+		t.Fatalf("notes of %s: %v\n%s", newest.Version, err, out.String())
+	}
+	if err := run([]string{"notes", "--version", "0.0.1"}, &out, nil); err == nil {
+		t.Fatal("notes of a version the history does not list")
+	}
+}
+
 func TestNotesTooLongForTheManifestAreCutAtALine(t *testing.T) {
 	if got := trimNotes("## 新功能\r\n- 自动更新\r\n"); got != "## 新功能\n- 自动更新" {
 		t.Fatalf("short notes = %q", got)
 	}
 	line := strings.Repeat("头歌", 100) + "\n"
-	long := strings.Repeat(line, update.MaxNotesBytes/len(line)+10)
+	long := strings.Repeat(line, release.MaxNotesBytes/len(line)+10)
 	got := trimNotes(long)
-	if len(got) > update.MaxNotesBytes || !strings.HasSuffix(got, notesCut) {
+	if len(got) > release.MaxNotesBytes || !strings.HasSuffix(got, notesCut) {
 		t.Fatalf("cut notes: %d bytes, ending %q", len(got), got[len(got)-40:])
 	}
 	if body := strings.TrimSuffix(got, notesCut); !strings.HasSuffix(body, "头歌") || strings.Count(body, "\n")+1 != strings.Count(body, line[:len(line)-1]) {
 		t.Fatal("the notes were not cut at the end of a line")
 	}
 	// One endless line is cut between characters.
-	got = trimNotes(strings.Repeat("头", update.MaxNotesBytes))
-	if len(got) > update.MaxNotesBytes || !strings.HasSuffix(got, notesCut) || !utf8.ValidString(got) {
+	got = trimNotes(strings.Repeat("头", release.MaxNotesBytes))
+	if len(got) > release.MaxNotesBytes || !strings.HasSuffix(got, notesCut) || !utf8.ValidString(got) {
 		t.Fatalf("one line: %d bytes, valid %v", len(got), utf8.ValidString(got))
 	}
-	m := &update.Manifest{Schema: update.SchemaVersion, Product: update.Product, Channel: update.ChannelStable, Version: "0.1.210",
+	m := &release.Manifest{Schema: release.SchemaVersion, Product: release.Product, Channel: release.ChannelStable, Version: "0.1.210",
 		PubDate: "2026-12-09T10:00:00Z", Notes: got, ReleasePage: "https://github.com/RoseKhlifa/Touge-Mom/releases/tag/v0.1.210",
 		Mirrors: []string{"https://update.touge.mom/touge-mom/releases/v0.1.210/"},
-		Files:   map[string]update.File{update.FileWindowsAMD64: {Name: "TougeMom-0.1.210-windows-amd64.exe", Size: 1, SHA256: strings.Repeat("a", 64)}}}
+		Files:   map[string]release.File{release.FileWindowsAMD64: {Name: "TougeMom-0.1.210-windows-amd64.exe", Size: 1, SHA256: strings.Repeat("a", 64)}}}
 	if err := m.Validate(); err != nil {
 		t.Fatalf("a manifest with cut notes: %v", err)
 	}

@@ -213,6 +213,9 @@ export interface ProgressItem {
   homework_id?: number;
   status?: string;
   reason?: string;
+  // cause is the code behind the generic reason (service_followup); only the
+  // desktop client's own service sends it.
+  cause?: string;
   total_levels?: number;
   completed_levels?: number;
   skipped_levels?: number;
@@ -438,6 +441,22 @@ export interface LocalUpdate {
   restarting: boolean;
   /** How the restart into an update went, in the first run after it. */
   result: { ok: boolean; version: string; from: string } | null;
+  /** What each version from the running one up to the newer release changed, newest first. */
+  history: ReleaseHistoryEntry[];
+}
+/** One version of the desktop client and what it changed. */
+export interface ReleaseHistoryEntry {
+  version: string;
+  /** The day it came out, YYYY-MM-DD in China time, or ''. */
+  date: string;
+  title: string;
+  /** Release notes in Markdown. */
+  notes: string;
+}
+/** The version history built into the desktop client, newest first. */
+export interface LocalHistory {
+  current: string;
+  entries: ReleaseHistoryEntry[];
 }
 /** Amounts are in fen (0.01 yuan), estimated from the model's prices. */
 export interface LocalSpending {

@@ -16,7 +16,7 @@
    - `R2_ACCESS_KEY_ID`
    - `R2_SECRET_ACCESS_KEY`
 
-存储桶或域名换了名字的话，在同一页的 Variables 里设 `R2_BUCKET`、`R2_PUBLIC_BASE_URL`，并改 `desktop/update/feed.go` 里的 `DefaultBaseURL`。
+存储桶或域名换了名字的话，在同一页的 Variables 里设 `R2_BUCKET`、`R2_PUBLIC_BASE_URL`，并改 `internal/release/manifest.go` 里的 `DefaultBaseURL`。
 
 ### 2. 发版钥匙
 
@@ -37,7 +37,7 @@ openssl pkey -in update-signing-backup.pem -pubout -out update-signing-backup.pu
 - 把 `update-signing-main.pem` 的全部内容（包括 BEGIN 和 END 两行）添加为 Secret `TOUGEMOM_UPDATE_SIGNING_KEY`。
 - 两个私钥（不带 `.pub` 的文件）各自离线保存一份，比如放进密码管理器，然后从电脑上删掉。GitHub 的 Secret 存进去以后读不出来。
 - 私钥不要提交到任何仓库，也不要发给任何人，包括 AI 助手。
-- 两个公钥（`.pub.pem`）写进 `desktop/update/keys.go` 的 `trustedKeyPEMs`，主钥匙在前，然后发一个新版本。客户端里没有公钥时不会自动更新，设置里显示“这个版本不会自动更新”。
+- 两个公钥（`.pub.pem`）写进 `internal/release/keys.go` 的 `trustedKeyPEMs`，主钥匙在前，然后发一个新版本。客户端里没有公钥时不会自动更新，设置里显示“这个版本不会自动更新”。
 
 ### 3. 换钥匙
 
@@ -50,28 +50,30 @@ openssl pkey -in update-signing-backup.pem -pubout -out update-signing-backup.pu
 
 ## 每次发布
 
-1. 把更新说明写进一个文件（比如 `notes.md`），推一个带说明的版本标签：
+1. 在 `internal/release/history.md` 最上面写这个版本的更新说明（格式写在文件开头），和代码一起提交。客户端的“版本历史”、更新窗口和官网的版本历史都读这里；更新清单带着最近 30 个版本的，所以老版本更新时能看到中间每一版改了什么。
+2. 用同一段说明推一个带说明的版本标签：
 
    ```bash
+   (cd desktop && go run ./cmd/update-manifest notes --version 0.1.210) > notes.md
    git tag -a v0.1.210 --cleanup=whitespace -F notes.md
    git push origin v0.1.210
    ```
 
-   客户端提示更新时显示的就是这段说明。`--cleanup=whitespace` 不能省：git 默认把 `#` 开头的行当成注释删掉，Markdown 标题就没了。
-2. “构建”工作流会测试、编译 Windows 和 macOS 版，然后正式发布这个版本。发布页上的说明是标签里的说明，后面自动加上下载说明。附带的文件：
+   客户端提示更新时最上面一版显示的就是这段说明。`--cleanup=whitespace` 不能省：git 默认把 `#` 开头的行当成注释删掉，Markdown 标题就没了。
+3. “构建”工作流会测试、编译 Windows 和 macOS 版，然后正式发布这个版本。发布页上的说明是标签里的说明，后面自动加上下载说明。附带的文件：
    - `TougeMom-版本号-windows-setup.exe`：安装程序；
    - `TougeMom-版本号-windows-amd64.exe`、`TougeMom-版本号-windows-arm64.exe`：免安装版，也是自动更新替换的文件；
    - `TougeMom-版本号-macos.dmg`：安装包；
    - `TougeMom-版本号-macos.zip`：自动更新替换的 `头歌妈妈.app`；
    - `SHA256SUMS.txt`。
-3. 发布后，“构建”工作流接着启动“在线更新”工作流：
+4. 发布后，“构建”工作流接着启动“在线更新”工作流：
    - 下载发布的文件，按 `SHA256SUMS.txt` 核对；
    - 上传到 R2 的 `touge-mom/releases/版本标签/`，再从 `update.touge.mom` 核对一遍大小；
    - 用这个版本的源码编译清单工具 `desktop/cmd/update-manifest`，生成更新清单，用 `TOUGEMOM_UPDATE_SIGNING_KEY` 签名，再用这个版本内置的公钥核对签名，核对不过就停下；
    - 先上传签名、再上传清单（`touge-mom/stable/manifest.json` 和 `manifest.json.sig`）；已经发布的清单版本更高时保持不变；
    - 把同一份清单附到 GitHub 发布里（`update-manifest.json` 和 `.sig`），R2 连不上时客户端从这里读；
    - R2 里只保留最近 5 个版本，正在使用的清单指向的版本一直保留。保留几个由 Variable `R2_KEEP_RELEASES` 决定，0 表示全部保留。
-4. 打开 <https://update.touge.mom/touge-mom/stable/manifest.json>，确认版本号对了。客户端的“设置 → 版本和更新”里可以点“检查更新”立即检查。
+5. 打开 <https://update.touge.mom/touge-mom/stable/manifest.json>，确认版本号对了。客户端的“设置 → 关于与更新”里可以点“检查更新”立即检查。
 
 想先看一眼再发布的话，推一个不带说明的标签（`git tag v0.1.210`）：这时只建草稿。在 Releases 里编辑草稿，把更新说明写在 `<!-- install -->` 这一行上面（下面是下载说明，客户端不显示），然后发布；发布后“在线更新”会自动运行。
 

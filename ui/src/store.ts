@@ -26,7 +26,7 @@ export interface Confirm {
   warn?: boolean;
   run: () => void;
 }
-export type Layer = { kind: 'settings' } | { kind: 'update' } | { kind: 'help' } | Confirm;
+export type Layer = { kind: 'settings' } | { kind: 'update' } | { kind: 'help' } | { kind: 'history' } | Confirm;
 
 export interface Toast {
   id: number;

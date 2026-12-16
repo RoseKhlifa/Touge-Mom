@@ -10,6 +10,8 @@ import (
 	"slices"
 	"sync"
 	"testing"
+
+	"educoder-cli/internal/release"
 )
 
 type fakeUpdates struct {
@@ -108,6 +110,20 @@ func TestTheWindowDrivesTheUpdater(t *testing.T) {
 	reopened := openWithUpdates(t, dir, secrets, again)
 	if !slices.Equal(again.auto, []bool{false}) || settingsOf(t, call(t, reopened, http.MethodGet, "/api/local/settings", "", nil)).AutoUpdate {
 		t.Fatalf("the setting did not survive a restart: %v", again.auto)
+	}
+}
+
+// The window reads the version history built into the program, whatever the
+// updater does.
+func TestTheWindowReadsTheVersionHistory(t *testing.T) {
+	app := openTest(t, t.TempDir(), NewMemorySecrets())
+	r := call(t, app, http.MethodGet, "/api/local/history", "", nil)
+	var view historyView
+	if err := json.Unmarshal(r.Data, &view); err != nil || view.Current == "" || len(view.Entries) == 0 || !slices.Equal(view.Entries, release.History()) {
+		t.Fatalf("history %d %s", r.Status, r.Body)
+	}
+	if r := call(t, app, http.MethodPost, "/api/local/history", "{}", nil); r.Status != http.StatusMethodNotAllowed {
+		t.Fatalf("POST history %d", r.Status)
 	}
 }
 

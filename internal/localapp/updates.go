@@ -5,6 +5,7 @@ import (
 	"time"
 
 	buildinfo "educoder-cli"
+	"educoder-cli/internal/release"
 )
 
 // Updates is the desktop program's in-app updater (desktop/updates.go): it
@@ -45,6 +46,9 @@ type UpdateStatus struct {
 	ReleasePage string     `json:"release_page,omitempty"`
 	Published   *time.Time `json:"published,omitempty"`
 	Required    bool       `json:"required,omitempty"`
+	// History is what each version from the running one up to the newer
+	// release changed, newest first, the release included.
+	History []release.HistoryEntry `json:"history,omitempty"`
 	// Written and Total are the download's progress in bytes; Total is the
 	// program's size as soon as a check finds it.
 	Written int64  `json:"written,omitempty"`
@@ -63,6 +67,14 @@ type UpdateStatus struct {
 	CheckedAt *time.Time `json:"checked_at,omitempty"`
 	// Result is how the restart into an update went, in the first run after it.
 	Result *UpdateResult `json:"result,omitempty"`
+}
+
+// historyView is the version history built into the program (GET
+// /api/local/history), newest first, for the window's 版本历史; the
+// versions after it come with an update (UpdateStatus.History).
+type historyView struct {
+	Current string                 `json:"current"`
+	Entries []release.HistoryEntry `json:"entries"`
 }
 
 // UpdateResult is the outcome of the last restart into an update.

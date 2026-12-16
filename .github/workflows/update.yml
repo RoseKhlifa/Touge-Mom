@@ -6,8 +6,9 @@ name: 在线更新
 # itself, so build.yml starts this workflow):
 #   1. its files are copied to Cloudflare R2 (update.touge.mom), which is
 #      faster than GitHub in China; the GitHub release stays the fallback;
-#   2. a manifest naming the version, its notes and each program's size and
-#      SHA-256 is built, signed with the update key, checked against the
+#   2. a manifest naming the version, its notes and each program's and
+#      installer's size and SHA-256 (the website's download area reads the
+#      installers) is built, signed with the update key, checked against the
 #      public keys built into the client, and published after the files it
 #      names; a copy is attached to the release for when R2 is unreachable.
 # RELEASING.md describes the one-time setup and how to roll a release out.

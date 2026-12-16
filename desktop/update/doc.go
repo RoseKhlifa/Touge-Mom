@@ -1,13 +1,14 @@
 // Package update is the desktop client's signed update feed.
 //
-// Each release publishes a manifest: the version, its notes and, for every
-// kind of installation, the program that replaces it, by name, size and
-// SHA-256. The manifest's exact bytes are signed with an ECDSA P-256 key the
-// maintainer keeps outside the repository; the client accepts a manifest only
-// when one of the public keys built into it (keys.go) verifies the signature,
-// and a downloaded program only when its digest matches the signed one. The
-// storage and the network in between are not trusted: a changed manifest
-// fails the signature and a changed program fails the digest.
+// Each release publishes a manifest (package educoder-cli/internal/release):
+// the version, its notes and, for every kind of installation, the program
+// that replaces it, by name, size and SHA-256. The manifest's exact bytes are
+// signed with an ECDSA P-256 key the maintainer keeps outside the repository;
+// the client accepts a manifest only when one of the public keys built into
+// it (internal/release/keys.go) verifies the signature, and a downloaded
+// program only when its digest matches the signed one. The storage and the
+// network in between are not trusted: a changed manifest fails the signature
+// and a changed program fails the digest.
 //
 // Wails' updater (github.com/wailsapp/wails/v3/pkg/updater) does the rest:
 // it streams the program to a temporary file, checks the digest this package

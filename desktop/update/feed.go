@@ -13,20 +13,15 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strings"
 	"sync"
 	"time"
+
+	"educoder-cli/internal/release"
 
 	"github.com/wailsapp/wails/v3/pkg/updater"
 )
 
 const (
-	// DefaultBaseURL is the Cloudflare R2 bucket's address for 头歌妈妈.
-	DefaultBaseURL = "https://update.touge.mom/touge-mom"
-	// GitHubManifestURL is the copy of the manifest attached to the newest
-	// GitHub release, used when R2 cannot be reached.
-	GitHubManifestURL = "https://github.com/RoseKhlifa/Touge-Mom/releases/latest/download/update-manifest.json"
-
 	// fetchTimeout bounds reading one manifest and its signature, and
 	// routeTimeout one try at either, so that a proxy that does not answer
 	// leaves time to go directly.
@@ -38,20 +33,16 @@ const (
 // long; its range is asked for again. Tests shorten it.
 var stallTimeout = 30 * time.Second
 
-// ManifestURL is the stable manifest under a base address such as
-// DefaultBaseURL.
-func ManifestURL(base string) string { return strings.TrimRight(base, "/") + "/stable/manifest.json" }
-
 // Kind is the kind of installation for an operating system and processor, or
 // "" where the program cannot update itself.
 func Kind(goos, goarch string) string {
 	switch {
 	case goos == "windows" && goarch == "amd64":
-		return FileWindowsAMD64
+		return release.FileWindowsAMD64
 	case goos == "windows" && goarch == "arm64":
-		return FileWindowsARM64
+		return release.FileWindowsARM64
 	case goos == "darwin":
-		return FileMacOS
+		return release.FileMacOS
 	}
 	return ""
 }
@@ -66,7 +57,11 @@ const (
 	MetaManual = "touge.manual"
 	// MetaReleasePage is the release's page.
 	MetaReleasePage = "touge.releasePage"
-	metaURLs        = "touge.urls"
+	// MetaHistory is the version history from the running version up to the
+	// release, newest first ([]release.HistoryEntry): what each version in
+	// between changed.
+	MetaHistory = "touge.history"
+	metaURLs    = "touge.urls"
 )
 
 // Feed is the update source Wails' updater asks (updater.Provider): it finds
@@ -75,7 +70,7 @@ type Feed struct {
 	// Sources are the manifest addresses, tried in order; each signature is
 	// at the same address followed by ".sig".
 	Sources []string
-	// Keys verify the manifest's signature (TrustedKeys).
+	// Keys verify the manifest's signature (release.TrustedKeys).
 	Keys []*ecdsa.PublicKey
 	// Kind is this installation's kind (Kind(runtime.GOOS, runtime.GOARCH)).
 	Kind string
@@ -112,7 +107,7 @@ func IsManual(ctx context.Context) bool {
 // Check implements updater.Provider. It returns nil when no manifest names a
 // newer version for this installation.
 func (f *Feed) Check(ctx context.Context, req updater.CheckRequest) (*updater.Release, error) {
-	current, err := ParseVersion(req.CurrentVersion)
+	current, err := release.ParseVersion(req.CurrentVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +120,7 @@ func (f *Feed) Check(ctx context.Context, req updater.CheckRequest) (*updater.Re
 
 // Latest returns the first manifest whose signature verifies, trying the
 // sources in order; nil when none is published yet.
-func (f *Feed) Latest(ctx context.Context) (*Manifest, error) {
+func (f *Feed) Latest(ctx context.Context) (*release.Manifest, error) {
 	if len(f.Keys) == 0 {
 		return nil, errors.New("update: no trusted keys")
 	}
@@ -150,33 +145,33 @@ func (f *Feed) Latest(ctx context.Context) (*Manifest, error) {
 
 // fetch reads one source's manifest and checks its signature; nil, nil
 // means the source has no manifest.
-func (f *Feed) fetch(ctx context.Context, source string) (*Manifest, error) {
+func (f *Feed) fetch(ctx context.Context, source string) (*release.Manifest, error) {
 	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
-	data, err := f.get(ctx, source, MaxManifestBytes)
+	data, err := f.get(ctx, source, release.MaxManifestBytes)
 	if errors.Is(err, errNotFound) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	sig, err := f.get(ctx, source+".sig", MaxSignatureBytes)
+	sig, err := f.get(ctx, source+".sig", release.MaxSignatureBytes)
 	if err != nil {
 		return nil, fmt.Errorf("signature: %w", err)
 	}
-	if err := Verify(data, sig, f.Keys); err != nil {
+	if err := release.Verify(data, sig, f.Keys); err != nil {
 		return nil, err
 	}
-	return ParseManifest(data)
+	return release.ParseManifest(data)
 }
 
-func (f *Feed) offer(ctx context.Context, m *Manifest, current Version, req updater.CheckRequest) *updater.Release {
+func (f *Feed) offer(ctx context.Context, m *release.Manifest, current release.Version, req updater.CheckRequest) *updater.Release {
 	if m.ParsedVersion().Compare(current) <= 0 {
 		return nil
 	}
 	required := false
 	if m.MinimumVersion != "" {
-		minimum, _ := ParseVersion(m.MinimumVersion)
+		minimum, _ := release.ParseVersion(m.MinimumVersion)
 		required = current.Compare(minimum) < 0
 	}
 	if m.Rollout != nil && !required && !IsManual(ctx) && !inRollout(f.installID(), m.Version, *m.Rollout) {
@@ -189,7 +184,10 @@ func (f *Feed) offer(ctx context.Context, m *Manifest, current Version, req upda
 		Name:        "头歌妈妈 " + m.Version,
 		Notes:       m.Notes,
 		PublishedAt: published,
-		Metadata:    map[string]any{MetaRequired: required, MetaReleasePage: m.ReleasePage},
+		Metadata: map[string]any{
+			MetaRequired: required, MetaReleasePage: m.ReleasePage,
+			MetaHistory: release.Newer(m.Changes(nil), current),
+		},
 	}
 	file, ok := m.Files[f.Kind]
 	switch {

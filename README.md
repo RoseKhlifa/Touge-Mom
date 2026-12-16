@@ -3,8 +3,8 @@
 帮你完成头歌（Educoder）课程作业的开源工具。它会读取你的课程和作业，优先使用已经验证过的答案；题库里没有的题，用你自己配置的大模型生成答案，然后自测、提交，并核对每一关是否拿到分数。
 
 > [!NOTE]
-> 安装包在本仓库的 [Releases](https://github.com/RoseKhlifa/Touge-Mom/releases) 下载。macOS 版还没有在很多电脑上试过，遇到问题请到 [Issues](https://github.com/RoseKhlifa/Touge-Mom/issues) 反馈。
-> 不想自己配置 API key 的同学，可以使用 [touge.mom](https://touge.mom) 的网页版。
+> 安装包在 [touge.mom](https://touge.mom) 下载，那里有放行安装和申请 key 的图文步骤；本仓库的 [Releases](https://github.com/RoseKhlifa/Touge-Mom/releases) 里也有。macOS 版还没有在很多电脑上试过，遇到问题请到 [Issues](https://github.com/RoseKhlifa/Touge-Mom/issues) 反馈。
+> 不想自己配置 API key 的同学，可以使用[网页版](https://touge.mom/work)。
 
 ## 安装
 
@@ -97,6 +97,7 @@ bash desktop/build/darwin/package.sh
 | `internal/web`、`web/` | 本地服务接口和界面 |
 | `internal/localapp` | 在自己电脑上运行的单用户版和本机设置 |
 | `desktop/` | 桌面客户端：Wails 窗口、在线更新（`desktop/update`），Windows、macOS 的打包脚本（单独的 Go 模块） |
+| `internal/release` | 发布清单：每个版本的程序和安装包、签名和客户端信任的公钥；版本历史 `history.md` |
 | `cmd/educoder` | 命令行工具 |
 | `docs/` | 头歌各类题型的协议说明 |
 

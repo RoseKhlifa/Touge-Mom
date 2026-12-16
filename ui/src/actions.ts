@@ -115,6 +115,10 @@ export function openSettings(page?: SettingsPage): void {
     };
   });
 }
+/** 版本历史: what each version changed, the ones an update brings on top. */
+export function openHistory(): void {
+  openLayer({ kind: 'history' });
+}
 export function openHelp(topic: HelpTopic = 'source'): void {
   set({ helpTopic: topic });
   openLayer({ kind: 'help' });

@@ -9,7 +9,7 @@ import type {
   Homework,
   JobList,
   JobRequest,
-  AccountChange, LocalAccount, LocalBackground, LocalModel, LocalSettings, LocalSettingsUpdate, LocalUpdate, LocalUpdateState, ModelList, ModelTestResult, QuestionSpending, ResumeStatus, SignInChoice, SpendingCall,
+  AccountChange, LocalAccount, LocalBackground, LocalHistory, LocalModel, LocalSettings, LocalSettingsUpdate, LocalUpdate, LocalUpdateState, ModelList, ModelTestResult, QuestionSpending, ReleaseHistoryEntry, ResumeStatus, SignInChoice, SpendingCall,
   QuestionBankSummary,
   SupportTicket, SupportTicketDetail, TicketCategory, TicketStatus, TicketList, TicketListOptions, TicketCreateRequest, TicketReplyRequest,
   User,
@@ -106,7 +106,18 @@ export function normalizeLocalUpdate(value: unknown): LocalUpdate {
     written: count(root.written) ?? 0, total: count(root.total) ?? 0, reason: text(root.reason), stage,
     check: count(root.check) ?? 0, origin, restarting: root.restarting === true,
     result: result ? { ok: result.ok === true, version: text(result.version), from: text(result.from) } : null,
+    history: normalizeHistory(root.history),
   };
+}
+
+/** A version history, newest first; an entry without a version is dropped. */
+export function normalizeHistory(value: unknown): ReleaseHistoryEntry[] {
+  if (!Array.isArray(value)) return [];
+  return value.map(item => {
+    const row = asRecord(item);
+    const date = text(row.date);
+    return { version: text(row.version), date: /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : '', title: text(row.title), notes: text(row.notes) };
+  }).filter(entry => /^\d+\.\d+\.\d+$/.test(entry.version));
 }
 
 function normalizeModelTest(value: unknown): ModelTestResult {
@@ -478,6 +489,8 @@ export interface EducoderApi {
    * a check found (and stopping that), and a restart into the download.
    */
   localUpdate(): Promise<LocalUpdate>;
+  /** Desktop client only: the version history built into the program. */
+  localHistory(): Promise<LocalHistory>;
   checkUpdate(): Promise<LocalUpdate>;
   downloadUpdate(): Promise<LocalUpdate>;
   cancelUpdate(): Promise<LocalUpdate>;
@@ -650,6 +663,11 @@ export class BrowserApi implements EducoderApi {
 
   async localUpdate(): Promise<LocalUpdate> {
     return normalizeLocalUpdate(await this.request<unknown>('/api/local/update'));
+  }
+
+  async localHistory(): Promise<LocalHistory> {
+    const root = asRecord(await this.request<unknown>('/api/local/history'));
+    return { current: text(root.current), entries: normalizeHistory(root.entries) };
   }
 
   async checkUpdate(): Promise<LocalUpdate> {

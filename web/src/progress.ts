@@ -43,6 +43,16 @@ export const progressReasons: Record<string, string> = {
   workspace_changed: '这关的程序会改动头歌代码仓库里的数据文件，这次没能在恢复原样的数据上评测；可以直接重试，会先自动重置代码仓库，也可以先在头歌这一关点“重置代码仓库”',
   model_key_required: '题库里没有这关的答案，需要在设置里填写 API key 后才能做',
   unsupported: '这部分暂不支持自动完成',
+  image_unavailable: '题目里的图片没下载下来，没法看图作答，这关先停下了；可以直接重试',
+  image_unsupported: '题目里的图片读不了（存放的地方或格式不支持），没法看图作答，这关先跳过了',
+  environment_limit: '头歌同时开着的图形实验环境到了上限，先关掉别处开着的图形实验，再重试',
+  level_mismatch: '这关在头歌上的信息和作业的关卡清单对不上，为了不把答案交错地方，先跳过了；可以直接重试',
+  exam_locked: '考试被锁定了，要先在头歌解锁',
+  not_started: '考试还没开始',
+  paper_changed: '试卷和刚才读到的不一样了（可能老师改了题），可以直接重试',
+  unanswered: '试卷里还有题没作答（比如编程题），为了不丢分没有交卷',
+  storage_failed: '做题记录没能保存下来，这关先停下了；可以直接重试',
+  not_reached: '这次还没做到这关',
   quota_reached: '到了本次处理上限，剩下的可以再执行',
   spend_limit_question: '这道题的模型花费到了你设的每题上限，先放下了；在设置里调高每题上限，再执行一次会接着做',
   spend_limit_task: '这次任务的模型花费到了你设的上限；再执行一次会接着做，也可以在设置里调高上限',
@@ -75,6 +85,16 @@ const historyReasons: Record<string, string> = {
   workspace_changed: '当时这关的数据文件被程序改过，没能在恢复原样的数据上评测',
   model_key_required: '当时题库里没有答案，也没有填写 API key',
   quota_reached: '当时到了处理上限',
+  image_unavailable: '当时题目里的图片没下载下来',
+  image_unsupported: '当时题目里的图片读不了',
+  environment_limit: '当时图形实验环境到了上限',
+  level_mismatch: '当时这关的信息和关卡清单对不上',
+  exam_locked: '当时考试被锁定',
+  not_started: '当时考试还没开始',
+  paper_changed: '当时试卷有变化',
+  unanswered: '当时试卷里还有题没作答',
+  storage_failed: '当时做题记录没能保存',
+  not_reached: '当时还没做到这关',
   spend_limit_question: '当时这道题的模型花费到了每题上限',
   spend_limit_task: '当时这次任务的模型花费到了上限',
   spend_limit_month: '当时本月的模型花费到了上限',
@@ -141,6 +161,16 @@ export function settledTone(status: string | undefined, active: boolean): Progre
 export function stageLabel(stage?: string): string {
   const key = String(stage ?? '').trim();
   return key ? stageLabels[key] ?? '' : '';
+}
+
+/**
+ * knownReasonText is a category's own line: '' for none, for a code the page
+ * does not know and for the generic follow-up, which a page then words in its
+ * own way (the desktop client by the code behind it, see ui/src/work.ts).
+ */
+export function knownReasonText(reason?: string): string {
+  const code = canonicalReason(reason);
+  return code && code !== 'service_followup' ? progressReasons[code] ?? '' : '';
 }
 
 // reasonText keeps unknown codes out of the consumer page. The operator view

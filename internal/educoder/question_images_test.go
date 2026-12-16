@@ -67,6 +67,30 @@ func TestQuestionImageAuthenticatedThenCredentialFree(t *testing.T) {
 	}
 }
 
+// Educoder moves question images between its CDNs (prod-attachments-cdn since
+// December 2026); any host of its domain is followed, without credentials.
+func TestQuestionImageFollowsEducoderCDNs(t *testing.T) {
+	content := questionImagePNG(t)
+	for _, destination := range []string{
+		"https://prod-attachments-cdn.educoder.net/2022/06/question.png?auth_key=private-value",
+		"https://Next-CDN.educoder.net/question.png",
+		"https://prod-attachments.oss-accelerate.aliyuncs.com/question.png",
+	} {
+		c := New("")
+		c.HTTP.Transport = questionImageRoundTripper(func(*http.Request) (*http.Response, error) {
+			return questionImageResponse(302, nil, destination), nil
+		})
+		reached := ""
+		got, err := c.fetchQuestionImage(context.Background(), "/api/attachments/123", questionImageRoundTripper(func(r *http.Request) (*http.Response, error) {
+			reached = r.URL.Host
+			return questionImageResponse(200, content, ""), nil
+		}))
+		if err != nil || got.MediaType != "image/png" || reached == "" {
+			t.Errorf("%s: %v (storage reached: %q)", destination, err, reached)
+		}
+	}
+}
+
 func TestQuestionImageRejectsUntrustedInitialLocators(t *testing.T) {
 	c := New("")
 	c.HTTP.Transport = questionImageRoundTripper(func(*http.Request) (*http.Response, error) {
@@ -83,7 +107,7 @@ func TestQuestionImageRejectsUntrustedInitialLocators(t *testing.T) {
 }
 
 func TestQuestionImageRejectsUntrustedRedirectsAndLoops(t *testing.T) {
-	for _, destination := range []string{"http://public.educoder.net/a", "https://evil.example/a", "https://public.educoder.net.evil.example/a", "https://127.0.0.1/a", "https://169.254.169.254/a", "https://fixture-user@public.educoder.net/a", "https://public.educoder.net:443/a", "https://public.educoder.net/a/../b", "https://public.educoder.net/a#private"} {
+	for _, destination := range []string{"http://public.educoder.net/a", "https://evil.example/a", "https://public.educoder.net.evil.example/a", "https://evileducoder.net/a", "https://educoder.net.evil.example/a", "https://prod-attachments.oss-accelerate.aliyuncs.com.evil.example/a", "https://127.0.0.1/a", "https://169.254.169.254/a", "https://fixture-user@public.educoder.net/a", "https://public.educoder.net:443/a", "https://public.educoder.net/a/../b", "https://public.educoder.net/a#private"} {
 		c := New("")
 		c.HTTP.Transport = questionImageRoundTripper(func(*http.Request) (*http.Response, error) {
 			return questionImageResponse(302, nil, destination), nil

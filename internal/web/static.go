@@ -521,11 +521,19 @@ func (s staticHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(name, "/users/") || strings.HasPrefix(name, "/classrooms/") {
 		// Old original-site bookmarks land on the workbench; its UI owns the
 		// selected classroom and task in memory instead of path-based routes.
-		http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
+		http.Redirect(w, r, workbenchPath, http.StatusTemporaryRedirect)
 		return
 	}
-	if name == "/" {
+	switch name {
+	case workbenchPath:
 		name = "/index.html"
+	case "/index.html":
+		// The page has one address: where it is not "/", index.html is sent
+		// there.
+		if workbenchPath != "/" {
+			http.Redirect(w, r, workbenchPath, http.StatusMovedPermanently)
+			return
+		}
 	}
 	asset, ok := s[name]
 	if !ok {

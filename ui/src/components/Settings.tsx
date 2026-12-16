@@ -3,7 +3,8 @@ import { useShallow } from 'zustand/react/shallow';
 import { limitValue, liText, modelTestText, parseYuan, questionName, spendingText, updateText, yuan } from '../../../web/src/local';
 import { links } from '../api';
 import {
-  addAccount, askLogout, changeAccount, checkUpdate, closeLayer, confirm, forgetAccount, listModels, loadSpending, openExternal, openHelp, openUpdate, saveLocal, setSkin, switchAccount, testModel, toast,
+  addAccount, askLogout, changeAccount, checkUpdate, closeLayer, confirm, forgetAccount, listModels, loadSpending, openExternal, openHelp, openHistory, openUpdate, saveLocal, setSkin, switchAccount,
+  testModel, toast,
 } from '../actions';
 import { shell } from '../env';
 import { accountLine, beijing, clockOf, cloudState, deepSeekAddress, providerName, stampOf, timeSpan, tokens } from '../format';
@@ -501,7 +502,7 @@ function AboutPage() {
           {fresh ? <button type="button" className="btn sm red" onClick={openUpdate}><Icon name="download" />{update.state === 'downloading' ? `正在下载 ${percent}%` : update.state === 'ready' ? '安装更新' : '查看更新'}</button>
             : update && update.state !== 'off' ? <button type="button" className="btn sm" disabled={working} onClick={() => void checkUpdate()}>{working ? <><Spinner />正在检查</> : <><Icon name="refresh" />检查更新</>}</button>
               : <button type="button" className="btn sm" onClick={() => openExternal(links.releases)}><Icon name="download" />去发布页</button>}
-          <button type="button" className="btn sm" onClick={() => openExternal(links.releases)} {...tip('版本历史', '每个版本改了什么，在 GitHub 的发布页')}><Icon name="history" />版本历史</button>
+          <button type="button" className="btn sm" onClick={() => (local ? openHistory() : openExternal(links.releases))} {...tip('版本历史', '每个版本改了什么')}><Icon name="history" />版本历史</button>
         </div>
       </div>
       {update && update.state !== 'off' ? (

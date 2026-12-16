@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { AnswerJob, Course, Exercise, Homework, ProgressItem } from '../../web/src/types';
 import { reasonText } from '../../web/src/progress';
 import {
-  attention, commonUrl, countCells, courseWork, exerciseState, exerciseUrl, homeworkPickable, homeworkView, jobMark, levelCells,
+  attention, commonUrl, countCells, courseWork, exerciseState, exerciseUrl, homeworkPickable, homeworkView, itemReason, jobMark, levelCells, whyText,
 } from './work';
 
 const course: Course = { identifier: 'abc123', name: '示例课程' };
@@ -155,6 +155,17 @@ describe('attention', () => {
   });
 });
 
+describe('whyText', () => {
+  it('words every reason itself and never promises a follow-up', () => {
+    expect(whyText({ reason: 'platform_busy' })).toBe(reasonText('platform_busy'));
+    expect(whyText({ reason: 'service_followup', cause: 'brand_new_code' })).toBe('出错停下了（原因代码 brand_new_code），可以直接重试；还不行请到 GitHub 反馈');
+    expect(whyText({ reason: 'some_future_category' })).toBe('出错停下了，可以直接重试；还不行请到 GitHub 反馈');
+    expect(whyText({ reason: 'service_followup', cause: '<b>x</b>' })).not.toContain('<b>');
+    expect(whyText({})).toBe('');
+    for (const reason of ['service_followup', 'needs_service', 'failed']) expect(whyText({ reason })).not.toMatch(/跟进|人工/);
+  });
+});
+
 describe('levelCells', () => {
   it('draws the levels a task reported', () => {
     const cells = levelCells(item(1, 'processing', { levels: [
@@ -164,6 +175,18 @@ describe('levelCells', () => {
     expect(cells.map(cell => cell.detail)).toEqual(['满分', '之前已满分', '正在做', reasonText('platform_busy'), '还没做']);
     expect(cells[2].title).toBe('建表');
     expect(cells[3].title).toBe('第 4 关');
+  });
+
+  it('leaves the levels a stopped task never reached as not done, saying where it stopped', () => {
+    const stopped = item(1, 'support', { reason: 'image_unavailable', levels: [
+      { status: 'completed', position: 1 }, { status: 'support', reason: 'image_unavailable', position: 2 },
+      { status: 'support', reason: 'not_reached', position: 3 }, { status: 'support', reason: 'not_reached', position: 4 },
+    ] });
+    const cells = levelCells(stopped, false);
+    expect(cells.map(cell => cell.state)).toEqual(['ok', 'warn', '', '']);
+    expect(cells[1].detail).toBe(reasonText('image_unavailable'));
+    expect(cells[3].detail).toBe('还没做：这次停在了第 2 关');
+    expect(itemReason(stopped, false)).toBe(`第 2 关：${reasonText('image_unavailable')}`);
   });
 
   it('turns an unfinished level into attention once the task has stopped', () => {

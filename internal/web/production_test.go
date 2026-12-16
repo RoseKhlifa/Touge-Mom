@@ -77,12 +77,18 @@ func TestStaticHostPublishesOnlyBuildOutputs(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.StaticDir = dir
 	s := NewServer(cfg)
-	for _, target := range []string{"/", "/index.html", "/styles.css", "/dist/app.js"} {
+	for _, target := range []string{workbenchPath, "/styles.css", "/dist/app.js"} {
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
 		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-cache" {
 			t.Fatalf("public output %s: %d %s", target, w.Code, w.Body.String())
 		}
+	}
+	// The page has one address; index.html is it only where that is "/".
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/index.html", nil))
+	if workbenchPath == "/" && w.Code != http.StatusOK || workbenchPath != "/" && (w.Code != http.StatusMovedPermanently || w.Header().Get("Location") != workbenchPath) {
+		t.Fatalf("/index.html: %d location=%q", w.Code, w.Header().Get("Location"))
 	}
 	for _, target := range []string{"/check.mjs", "/source.ts", "/dist/app.js.map", "/dist/.private.js", "/dist/", "/unknown", "/src/app.ts", "/dist/../index.html", "/dist/%2e%2e/index.html", "/dist%5capp.js", "/.git/config", "/_assets/old.js"} {
 		w := httptest.NewRecorder()
@@ -94,7 +100,7 @@ func TestStaticHostPublishesOnlyBuildOutputs(t *testing.T) {
 	for _, target := range []string{"/users/student/classrooms", "/classrooms/COURSE1/shixun_homework"} {
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
-		if w.Code != http.StatusTemporaryRedirect || w.Header().Get("Location") != "/" {
+		if w.Code != http.StatusTemporaryRedirect || w.Header().Get("Location") != workbenchPath {
 			t.Fatalf("legacy bookmark %s: %d location=%q", target, w.Code, w.Header().Get("Location"))
 		}
 	}
@@ -238,7 +244,7 @@ func TestStaticEntryEmbedsApplicationVersion(t *testing.T) {
 			cfg.StaticDir = dir
 			s := NewServer(cfg)
 			response := httptest.NewRecorder()
-			s.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
+			s.ServeHTTP(response, httptest.NewRequest(http.MethodGet, workbenchPath, nil))
 			meta := `name="app-version" content="` + buildinfo.Current() + `"`
 			if response.Code != http.StatusOK || strings.Count(response.Body.String(), meta) != 1 {
 				t.Fatalf("entry must embed the running release exactly once: status=%d body=%s", response.Code, response.Body.String())
@@ -295,7 +301,7 @@ func TestStaticModuleGraphVersionsOnlyPublishedLocalDependencies(t *testing.T) {
 		}
 		return w
 	}
-	index := get(handler, "/")
+	index := get(handler, workbenchPath)
 	if !strings.Contains(index.Body.String(), `v=release`) || !strings.Contains(index.Body.String(), `__asset=`) || !strings.Contains(index.Body.String(), `name="app-asset-revision"`) {
 		t.Fatal("entry point version must be preserved")
 	}

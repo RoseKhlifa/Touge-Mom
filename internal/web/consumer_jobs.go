@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 
@@ -67,10 +68,13 @@ type consumerItem struct {
 	// Course and HomeworkID identify an assignment entry so the page can
 	// update that assignment's progress the moment the job ends, instead of
 	// waiting for a fresh read of the whole course.
-	Course          string         `json:"course,omitempty"`
-	HomeworkID      int64          `json:"homework_id,omitempty"`
-	Status          string         `json:"status"`
-	Reason          string         `json:"reason,omitempty"`
+	Course     string `json:"course,omitempty"`
+	HomeworkID int64  `json:"homework_id,omitempty"`
+	Status     string `json:"status"`
+	Reason     string `json:"reason,omitempty"`
+	// Cause is the code behind a generic reason (service_followup), in the
+	// single-user build only (publishCauses).
+	Cause           string         `json:"cause,omitempty"`
 	TotalLevels     int            `json:"total_levels,omitempty"`
 	CompletedLevels int            `json:"completed_levels,omitempty"`
 	SkippedLevels   int            `json:"skipped_levels,omitempty"`
@@ -110,14 +114,26 @@ type summaryItem struct {
 // than leaking a new code name.
 var consumerReasonCodes = map[string]string{
 	"already_passed": "already_passed", "skipped": "already_passed",
-	"no_required_levels": "no_required_levels",
-	"deadline_passed":    "deadline_passed",
+	"no_required_levels": "no_required_levels", "no_active_homework": "no_required_levels",
+	"deadline_passed": "deadline_passed",
 
 	// Educoder could not give us a runtime or a reading right now. The user can
 	// simply run it again later; this is not a staff hand-off.
 	"resource_unavailable": "platform_busy", "runtime_initialization_failed": "platform_busy",
 	"progress_unavailable": "platform_unavailable", "course_sync_failed": "platform_unavailable",
-	"homework_sync_failed": "platform_unavailable",
+	"homework_sync_failed": "platform_unavailable", "request_timeout": "platform_unavailable",
+	"upstream_error": "platform_unavailable",
+
+	// A question's images could not be read, so no model can answer it (an
+	// answer from the bank is still used). "Unavailable" is a failed download,
+	// worth a retry; the others are images kept somewhere, or in a form, this
+	// program does not read.
+	"objective_image_unavailable": "image_unavailable",
+	"objective_image_redirect":    "image_unsupported", "objective_image_unsupported": "image_unsupported",
+	"objective_image_invalid": "image_unsupported", "objective_image_limit": "image_unsupported",
+
+	// Educoder's limit on the graphic environments one account has open.
+	"environment_quota_exhausted": "environment_limit",
 
 	// A result we could not confirm. Running the assignment again reads the
 	// platform first and skips what already passed, so it is simply retried.
@@ -138,6 +154,16 @@ var consumerReasonCodes = map[string]string{
 	"model_output_truncated": "answer_unavailable", "generation_stalled": "answer_unavailable",
 	"invalid_candidate": "answer_unavailable", "attempts_exhausted": "answer_unavailable",
 	"selftest_failed": "answer_unavailable", "context_unavailable": "answer_unavailable",
+	"model_generation_failed": "answer_unavailable", "exercise_candidate_contract": "answer_unavailable",
+	"estimate_failed": "answer_unavailable",
+
+	// Tests (scope exercise): the paper's state on Educoder, and the checks
+	// before handing it in.
+	"locked": "exam_locked", "not_started": "not_started", "expired": "deadline_passed",
+	"paper_changed": "paper_changed", "identity_mismatch": "paper_changed",
+	"unanswered_questions": "unanswered", "unsupported_question": "unsupported",
+	"answer_readback_unconfirmed": "retry_later", "answer_save_unconfirmed": "retry_later",
+	"commit_readiness_unconfirmed": "retry_later", "submitted_state_unconfirmed": "retry_later",
 
 	"public_contract_conflict": "question_conflict",
 
@@ -159,7 +185,11 @@ var consumerReasonCodes = map[string]string{
 
 	"unsupported_homework": "unsupported", "unsupported_roster": "unsupported",
 	"unsupported_multifile": "unsupported", "unsupported_question_kind": "unsupported",
-	"task_identity_mismatch": "unsupported",
+
+	// What Educoder shows for a level does not match the homework's list of
+	// levels, so an answer could land in the wrong place; it is left alone.
+	"task_identity_mismatch": "level_mismatch", "task_precheck_failed": "level_mismatch",
+	"runtime_roster_ambiguous": "level_mismatch",
 
 	// The desktop client's student set these limits; a higher limit, or the
 	// next month, lets the rest run. Jobs of versions before 0.1.219 stopped
@@ -167,19 +197,59 @@ var consumerReasonCodes = map[string]string{
 	"spend_limit_question": "spend_limit_question", "spend_limit_month": "spend_limit_month",
 	"spend_limit_task": "spend_limit_task",
 
-	"budget_exhausted": "quota_reached", "budget_unavailable": "quota_reached",
-	"course_limit": "quota_reached", "homework_limit": "quota_reached",
+	"budget_exhausted": "quota_reached", "budget_unavailable": "quota_reached", "model_budget_exhausted": "quota_reached",
+	// Collecting the answers already passed (scope all, mode collect_verified).
+	"read_budget_limit": "quota_reached", "scan_limit": "quota_reached", "scan_incomplete": "quota_reached",
+	"collection_stopped": "platform_unavailable",
+	"course_limit":       "quota_reached", "homework_limit": "quota_reached",
 	"time_limit": "quota_reached", "deadline_exceeded": "quota_reached", "context_deadline_exceeded": "quota_reached",
 
 	"unchanged_failure_cooldown": "paused_cooldown", "blocker_state_unavailable": "paused_cooldown",
 
 	"canceled":    "stopped",
 	"interrupted": "interrupted", "service_restarted": "interrupted", "service_shutdown": "interrupted",
+	"execution_interrupted": "interrupted", "previous_execution_interrupted": "interrupted",
 
+	// The records of the run could not be written: on the desktop client
+	// this computer's files, a full disk or a file another program holds.
+	"checkpoint_persistence_failed": "storage_failed", "usage_persistence_failed": "storage_failed",
+	"verification_persistence_failed": "storage_failed", "blocker_state_persistence_failed": "storage_failed",
+
+	// A level the run never reached because it stopped earlier: an earlier
+	// level that must pass first, a limit, or the student stopping it.
+	"not_reached": "not_reached",
+
+	// Only these restate "not finished" without a cause; every reason a run
+	// can give has its own category above (TestEveryReasonARunGivesIsExplained).
 	"service_required": "service_followup", "execution_failed": "service_followup",
-	"needs_service": "service_followup", "precheck_failed": "service_followup",
-	"usage_persistence_failed": "service_followup", "verification_persistence_failed": "service_followup",
-	"blocker_state_persistence_failed": "service_followup", "failed": "service_followup",
+	"needs_service": "service_followup", "precheck_failed": "service_followup", "failed": "service_followup",
+}
+
+// notReached reports a level or homework the run never started (still
+// planned when the run ended), so the page can say it was not reached
+// rather than that it failed.
+func notReached(status, parentStatus string) bool {
+	switch status {
+	case "planned", "pending", "waiting", "":
+		return parentStatus != jobs.Running && parentStatus != jobs.Queued
+	}
+	return false
+}
+
+// causePattern is the shape of an internal reason code.
+var causePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+// publicCause is the internal code behind the generic category, when the
+// build publishes it (publishCauses) and it is a well-formed code.
+func publicCause(category, code string) string {
+	if !publishCauses || category != "service_followup" {
+		return ""
+	}
+	code = strings.ToLower(strings.TrimSpace(code))
+	if !causePattern.MatchString(code) {
+		return ""
+	}
+	return code
 }
 
 // consumerReasonVocabulary is the published category set, derived from the
@@ -264,6 +334,10 @@ func consumerItems(items []summaryItem, parentStatus string, detail bool) []cons
 		}
 		if entry.Status != "completed" {
 			entry.Reason = consumerReason(reason)
+			if entry.Reason == "" && notReached(item.Status, parentStatus) {
+				entry.Reason = "not_reached"
+			}
+			entry.Cause = publicCause(entry.Reason, reason)
 		} else if code := consumerReason(reason); code == "already_passed" || code == "no_required_levels" {
 			// A completed assignment explains itself only when it was skipped.
 			entry.Reason = code

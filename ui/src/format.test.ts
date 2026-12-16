@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { liText, modelTestText, questionName } from '../../web/src/local';
-import type { Homework, LocalCloudState, ModelTestResult, QuestionSpending } from '../../web/src/types';
+import type { Homework, LocalCloudState, ModelTestResult, QuestionSpending, ReleaseHistoryEntry } from '../../web/src/types';
 import {
-  balanceText, clockOf, cloudState, dayOf, deadlineAt, deepSeekAddress, homeworkComplete, initial, pastDeadline, providerName, secondsSince, shortName, stampOf, stopwatch,
-  timeSpan, todayLine, tokens,
+  balanceText, clockOf, cloudState, compareVersions, dayOf, deadlineAt, deepSeekAddress, historyDate, homeworkComplete, initial, mergeHistory, pastDeadline, providerName,
+  secondsSince, shortName, stampOf, stopwatch, timeSpan, todayLine, tokens,
 } from './format';
 
 const homework = (fields: Partial<Homework> = {}): Homework => ({ id: 1, name: '示例实验', status: '进行中', ...fields });
@@ -170,5 +170,24 @@ describe('spending log', () => {
     expect(questionName(q({ kind: 'level' }))).toEqual({ title: '没记下名字的一关', where: '' });
     expect(questionName(q({ kind: 'exercise', title: '期中测验' }))).toEqual({ title: '期中测验', where: '考试' });
     expect(questionName(q({}))).toEqual({ title: '没记下是哪道题', where: '较早版本记的花费' });
+  });
+});
+
+describe('version history', () => {
+  const entry = (version: string, title = ''): ReleaseHistoryEntry => ({ version, date: '2026-12-16', title, notes: '说明' });
+  it('orders versions by number', () => {
+    expect(compareVersions('0.1.99', '0.1.220')).toBeLessThan(0);
+    expect(compareVersions('0.2.0', '0.1.220')).toBeGreaterThan(0);
+    expect(compareVersions('0.1.220', '0.1.220')).toBe(0);
+  });
+  it('writes the day in Chinese', () => {
+    expect(historyDate('2026-12-06')).toBe('2026年12月6日');
+    expect(historyDate('')).toBe('');
+  });
+  it('puts what an update brings above the built-in history, each version once', () => {
+    const merged = mergeHistory('0.1.220', [entry('0.1.220', '这一版'), entry('0.1.219'), entry('0.1.99')], [entry('0.1.222'), entry('0.1.221'), entry('0.1.220', '更新里的')]);
+    expect(merged.map(item => item.version)).toEqual(['0.1.222', '0.1.221', '0.1.220', '0.1.219', '0.1.99']);
+    expect(merged[2].title).toBe('这一版');
+    expect(mergeHistory('', [entry('0.1.219')], [entry('0.1.220')]).map(item => item.version)).toEqual(['0.1.220', '0.1.219']);
   });
 });

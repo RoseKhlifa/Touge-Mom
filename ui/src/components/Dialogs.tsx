@@ -1,10 +1,11 @@
-import { Fragment, useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { pendingJob, serviceJob } from '../../../web/src/jobs';
 import { releasesPage } from '../../../web/src/local';
-import { links } from '../api';
-import { applyUpdate, cancelUpdate, checkUpdate, closeLayer, downloadUpdate, openExternal, skipVersion, updateHolds, updateInBackground, updateLater } from '../actions';
-import { dateOf, megabytes } from '../format';
+import type { LocalHistory, ReleaseHistoryEntry } from '../../../web/src/types';
+import { api, links } from '../api';
+import { applyUpdate, cancelUpdate, checkUpdate, closeLayer, downloadUpdate, openExternal, openUpdate, skipVersion, updateHolds, updateInBackground, updateLater } from '../actions';
+import { dateOf, historyDate, megabytes, mergeHistory } from '../format';
 import { helpTopics } from '../help';
 import { Icon, type IconName } from '../icons';
 import { useApp, type Confirm, type Layer } from '../store';
@@ -101,6 +102,35 @@ export function ReleaseNotes({ text }: { text: string }) {
   );
 }
 
+/**
+ * HistoryList lists versions, newest first, each a row that opens on its
+ * notes; the newest starts open. current gets 当前版本, the versions in fresh
+ * 新版本.
+ */
+function HistoryList({ entries, current = '', fresh, label }: { entries: ReleaseHistoryEntry[]; current?: string; fresh?: ReadonlySet<string>; label: string }) {
+  const [opened, setOpened] = useState<Record<string, boolean>>({});
+  const first = entries[0]?.version ?? '';
+  return (
+    <ol className="vh-list" aria-label={label}>
+      {entries.map(entry => {
+        const open = opened[entry.version] ?? entry.version === first;
+        return (
+          <li key={entry.version} className={open ? 'vh-item open' : 'vh-item'}>
+            <button type="button" className="vh-row" aria-expanded={open} onClick={() => setOpened(state => ({ ...state, [entry.version]: !open }))}>
+              <Icon name="down" className="vh-chev" />
+              <span className="vh-ver num">v{entry.version}</span>
+              {entry.version === current ? <span className="tag red">当前版本</span> : fresh?.has(entry.version) ? <span className="tag mark">新版本</span> : null}
+              <span className="vh-t">{entry.title}</span>
+              {entry.date ? <span className="vh-date">{historyDate(entry.date)}</span> : null}
+            </button>
+            {open ? <div className="vh-notes">{entry.notes.trim() ? <ReleaseNotes text={entry.notes} /> : <p className="rn-lead">这个版本没有写更新说明。</p>}</div> : null}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 // ------------------------------------------------------------------ dialogs
 
 /**
@@ -123,6 +153,8 @@ function UpdateDialog() {
   const percent = update.total > 0 ? Math.min(100, Math.floor(update.written * 100 / update.total)) : 0;
   const current = update.current || local?.version || '';
   const meta = [update.published ? `发布于 ${dateOf(update.published)}` : '', state !== 'manual' && update.total > 0 ? `安装包 ${megabytes(update.total)}` : ''].filter(Boolean).join(' · ');
+  // Every version between the running one and the release, when there are several.
+  const changes = update.history.length > 1 ? update.history : [];
   const lead = busy ? '新版本已经下载好。'
     : state === 'available' ? '新版本已可用。'
       : state === 'downloading' ? '正在下载新版本。'
@@ -163,15 +195,54 @@ function UpdateDialog() {
       {found ? (
         <>
           <div className="upd-sec-h">
-            <span>更新内容</span>
+            <span>更新内容{changes.length ? <span className="upd-sec-n">从 v{current} 到 v{update.version}，一共 {changes.length} 个版本</span> : null}</span>
             <button type="button" className="link" onClick={() => openExternal(page)}>发布页<Icon name="external" /></button>
           </div>
-          <div className="notes-box">{update.notes.trim() ? <ReleaseNotes text={update.notes} /> : <p className="rn-lead">这个版本没有写更新说明，可以到发布页看。</p>}</div>
+          {changes.length ? <HistoryList entries={changes} label="每个新版本改了什么" />
+            : <div className="notes-box">{update.notes.trim() ? <ReleaseNotes text={update.notes} /> : <p className="rn-lead">这个版本没有写更新说明，可以到发布页看。</p>}</div>}
         </>
       ) : null}
       {busy
         ? <div className="upd-note ok"><Spinner /><div>正在安装更新，头歌妈妈马上会关掉并重新打开……</div></div>
         : running && state === 'ready' ? <div className="upd-note"><Icon name="info" /><div>有作业正在做。重启只要几秒，没做完的作业会在重启后接着做。</div></div> : null}
+    </DialogShell>
+  );
+}
+
+/** The version history built in, read once a run; it does not change. */
+let builtInHistory: LocalHistory | null = null;
+
+/**
+ * 版本历史: every version and what it changed, the running one marked, with
+ * those a found update brings on top.
+ */
+function HistoryDialog() {
+  const { local } = useApp(useShallow(state => ({ local: state.local })));
+  const [history, setHistory] = useState<LocalHistory | null>(builtInHistory);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (builtInHistory) return;
+    let live = true;
+    api.localHistory().then(read => { builtInHistory = read; if (live) setHistory(read); }, () => { if (live) setFailed(true); });
+    return () => { live = false; };
+  }, []);
+  const update = local?.update;
+  const current = history?.current || local?.version || '';
+  const found = Boolean(update?.version) && (update?.state === 'available' || update?.state === 'manual' || update?.state === 'downloading' || update?.state === 'ready');
+  const newer = found && update ? (update.history.length ? update.history : [{ version: update.version, date: '', title: '', notes: update.notes }]) : [];
+  const entries = history ? mergeHistory(current, history.entries, newer) : [];
+  const fresh = new Set(newer.map(entry => entry.version));
+  return (
+    <DialogShell className="vh" title="版本历史" icon="history"
+      foot={<>{found ? <button type="button" className="btn red" onClick={openUpdate}><Icon name="download" />查看新版本 v{update?.version}</button> : null}
+        <button type="button" className="btn" onClick={closeLayer}>关闭</button></>}>
+      <div className="upd-sec-h vh-sum">
+        <span>{history ? <><span className="num">{entries.length}</span> 个版本 · 当前 <span className="num">v{current}</span></> : current ? <>当前 <span className="num">v{current}</span></> : null}</span>
+        <button type="button" className="link" onClick={() => openExternal(links.releases)}>全部发布<Icon name="external" /></button>
+      </div>
+      {history ? <HistoryList entries={entries} current={current} fresh={fresh} label="每个版本改了什么" />
+        : failed ? <div className="upd-note"><Icon name="info" /><div>没能读到版本历史。每个版本改了什么，也可以在 GitHub 的发布页看。</div></div>
+          : <div className="upd-wait"><Spinner />正在读取版本历史……</div>}
     </DialogShell>
   );
 }
@@ -215,6 +286,7 @@ function LayerBody({ layer }: { layer: Layer }) {
   if (layer.kind === 'settings') return <SettingsDialog />;
   if (layer.kind === 'update') return <UpdateDialog />;
   if (layer.kind === 'help') return <HelpDialog />;
+  if (layer.kind === 'history') return <HistoryDialog />;
   return <ConfirmDialog question={layer} />;
 }
 
