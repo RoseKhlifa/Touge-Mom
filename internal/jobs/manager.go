@@ -125,7 +125,10 @@ func (m *Manager) Submit(ctx context.Context, owner string, req Request, exec Ex
 	if pending >= m.cfg.PerOwnerPending {
 		return Job{}, false, fail("owner_limit", "This account already has the maximum pending jobs")
 	}
-	if len(m.queue) >= m.cfg.QueueSize {
+	// Each lane has its own share of the queue: a wave of sign-ins, each of
+	// which queues a scan, must not leave answer jobs refused as queue_full,
+	// nor answer jobs keep the scans of new students out.
+	if m.queuedLocked(req.Mode == "collect_verified") >= m.cfg.QueueSize {
 		return Job{}, false, fail("queue_full", "The job queue is full; try again later")
 	}
 	var idbytes [16]byte
@@ -319,9 +322,21 @@ func (m *Manager) overlapsRunningLocked(candidate *execution) bool {
 	return false
 }
 
-// Both lanes share bounded admission and cancellation, but reserve separate
-// workers. A collection waits in the queue instead of succeeding without a scan.
-// A read-only scan also does not block the same owner's answer execution budget.
+// queuedLocked counts the jobs waiting in one lane.
+func (m *Manager) queuedLocked(collection bool) int {
+	n := 0
+	for _, id := range m.queue {
+		if r := m.active[id]; r != nil && (r.Request.Mode == "collect_verified") == collection {
+			n++
+		}
+	}
+	return n
+}
+
+// Both lanes share cancellation but each has its own workers and its own share
+// of the queue (QueueSize each). A collection waits in the queue instead of
+// succeeding without a scan. A read-only scan also does not block the same
+// owner's answer execution budget.
 func (m *Manager) claim(collection bool) (*execution, context.Context, <-chan struct{}) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -1,4 +1,4 @@
-import type { Homework, LocalAccount, LocalCloudState, ModelTestResult, ReleaseHistoryEntry } from '../../web/src/types';
+import type { LocalAccount, LocalCloudState, ModelTestResult, ReleaseHistoryEntry } from '../../web/src/types';
 
 /** beijing reads the wall clock the service runs on, whatever the computer says. */
 export function beijing(now = new Date()): { month: string; day: string; weekday: string; hour: number } {
@@ -147,25 +147,8 @@ export function cloudState(cloud: LocalCloudState): { word: string; title: strin
   return { word: '正常', title: '连接正常', detail: '每一关先查这里，有答案的直接用，不花模型的钱', warn: false };
 }
 
-/** A classroom deadline as Beijing wall time; undated work has none. */
-export function deadlineAt(homework: Pick<Homework, 'deadline'>): number {
-  const raw = homework.deadline?.trim() ?? '';
-  if (!raw) return NaN;
-  const explicit = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?$/.test(raw) ? `${raw.replace(' ', 'T')}+08:00` : raw;
-  return Date.parse(explicit);
-}
-
-export function pastDeadline(homework: Homework, now = Date.now()): boolean {
-  if (/已截止|已结束|closed|expired/i.test(homework.status)) return true;
-  const at = deadlineAt(homework);
-  return Number.isFinite(at) && at <= now;
-}
-
-/** Every required level of an assignment is passed. */
-export function homeworkComplete(homework: Homework): boolean {
-  return Boolean(homework.requiredProgressKnown && homework.requiredChallengeCount !== undefined
-    && (homework.finishedRequiredChallengeCount ?? 0) >= homework.requiredChallengeCount);
-}
+// The web workbench reads assignments by the same rules.
+export { deadlineAt, homeworkComplete, pastDeadline } from '../../web/src/homework';
 
 /** A course name short enough for the tag in front of an assignment. */
 export function shortName(name: string): string {

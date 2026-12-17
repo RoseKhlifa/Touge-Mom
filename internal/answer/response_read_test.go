@@ -40,7 +40,7 @@ func TestProgrammingResponseReadFailureHasSanitizedDiagnostics(t *testing.T) {
 			}
 			result, err := p.Generate(context.Background(), Request{Problem: testSnapshot(), Profile: DefaultProfile()})
 			var providerErr *Error
-			if !errors.As(err, &providerErr) || providerErr.Kind != "response_read_failed" || providerErr.HTTPStatus != tc.status || !providerErr.BilledUnknown || providerErr.Retryable != (tc.status >= 500) {
+			if !errors.As(err, &providerErr) || providerErr.Kind != "response_read_failed" || providerErr.HTTPStatus != tc.status || providerErr.BilledUnknown != (tc.status == 200) || providerErr.Retryable != (tc.status >= 500) {
 				t.Fatalf("read failure classification: %#v", err)
 			}
 			if providerErr.ResponsePhase != "body" || providerErr.ReadCause != tc.cause || providerErr.BytesRead != int64(len(prefix)) || providerErr.ExpectedBytes != 400 {

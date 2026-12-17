@@ -37,8 +37,10 @@ func TestProviderTransportErrorsDoNotExposeRequestDetails(t *testing.T) {
 			t.Fatal("provider network error was not opaque")
 		}
 	}
-	if balanceErr.(*Error).BilledUnknown || !objectiveErr.(*Error).BilledUnknown || !programmingErr.(*Error).BilledUnknown {
-		t.Fatal("paid generation vs unbilled balance error accounting incorrect")
+	// The transport failed before writing the request: no call reached the
+	// service, so none of them may have cost money.
+	if balanceErr.(*Error).BilledUnknown || objectiveErr.(*Error).BilledUnknown || programmingErr.(*Error).BilledUnknown {
+		t.Fatal("a request that never reached the service was treated as possibly charged")
 	}
 }
 

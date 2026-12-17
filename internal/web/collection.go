@@ -110,7 +110,7 @@ func (s *Server) handleCollection(w http.ResponseWriter, r *http.Request, reques
 		}
 		result := s.enqueueCollection(r.Context(), session.Client, owner, r.Header.Get("Idempotency-Key"))
 		if result["queued"] == false {
-			s.writeError(w, requestID, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "服务人员正在处理，请稍后再试")
+			s.writeError(w, requestID, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "现在排队的人太多，请稍后再试")
 			return
 		}
 		w.Header().Set("Location", "/api/jobs/"+result["job_id"].(string))

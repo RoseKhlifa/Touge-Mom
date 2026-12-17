@@ -176,11 +176,21 @@ export async function retryResume(): Promise<void> {
   await boot();
 }
 
+/**
+ * signedIn starts the window on an account from nothing: what it showed for
+ * the account before (its courses, tasks, failed reads, a start or a task
+ * action under way) belongs to that account and goes, so a switch never shows
+ * one account's work under another's name.
+ */
 export function signedIn(user: User): void {
   session++;
+  courseCache.clear();
+  window.clearTimeout(jobsTimer);
+  window.clearTimeout(detailTimer);
   const { firstRun, local } = get();
   set({
     phase: 'signedIn', user, signInNote: '', signInPick: null, tab: 'courses', selected: 'all', ctab: 'lab', picked: [], search: '', taskSel: '', jobDetail: null,
+    courses: [], coursesState: 'idle', coursesAt: 0, failed: {}, jobs: [], creating: false, jobActions: {}, layers: [], fly: null,
     // The first run asks for a model key next, unless one is set already.
     firstRun: firstRun === 1 ? (local?.model.configured ? 0 : 2) : firstRun,
   });
@@ -254,13 +264,11 @@ export async function switchAccount(id: string): Promise<void> {
     return;
   }
   toast(`正在切换到 ${target.name}…`, 'info', 2500);
+  const mine = session;
   try {
     await api.useAccount(id);
-    const next = await api.me();
-    courseCache.clear();
-    signedIn(next);
-    toast(running && user ? `已经切换到 ${next.name}。${user.name} 正在做的作业会在后台接着做完。` : `已经切换到 ${next.name}。`, 'ok', running ? 6000 : 3600);
   } catch (error) {
+    if (mine !== session) return;
     if (mustSignIn(error)) {
       // The sign-in page opens on the account, with how to sign it in.
       set({ signInPick: id });
@@ -268,7 +276,23 @@ export async function switchAccount(id: string): Promise<void> {
       void refreshLocal();
       return;
     }
+    // The service has not switched: the window stays on the account it shows.
     toast(`没能切换账号：${message(error, '请稍后再试')}`, 'warn', 5000);
+    void refreshLocal();
+    return;
+  }
+  // The service works as the new account from here on. If the window cannot
+  // learn who that is, it must not keep showing the old one, whose buttons
+  // would start work for the new: it opens the sign-in page on the account.
+  try {
+    const next = await api.me();
+    if (mine !== session) return;
+    signedIn(next);
+    toast(running && user ? `已经切换到 ${next.name}。${user.name} 正在做的作业会在后台接着做完。` : `已经切换到 ${next.name}。`, 'ok', running ? 6000 : 3600);
+  } catch (error) {
+    if (mine !== session) return;
+    set({ signInPick: id });
+    resetSession(mustSignIn(error) ? signInAgainText(error, target) : `已经换到 ${target.name}，但没读到账号信息：${message(error, '请稍后再试')}。重新登录一下就好。`);
     void refreshLocal();
   }
 }
@@ -453,6 +477,8 @@ async function createJobs(requests: JobRequest[], started: string): Promise<void
       throw error;
     });
   }));
+  // The window moved to another account meanwhile, which reset what it
+  // shows, this flag included; the jobs belong to the account they were made for.
   if (mine !== session) return;
   const made = results.flatMap(result => result.status === 'fulfilled' && result.value?.id ? [result.value] : []);
   const refused = results.flatMap(result => result.status === 'rejected' ? [result.reason as unknown] : []);
@@ -473,7 +499,7 @@ function startFacts(): string[] {
   const limit = local?.spending.questionLimitFen ?? 0;
   const model = !local || local.model.configured
     ? `没有答案的用模型来做，${limit > 0 ? `每道题最多花 ${yuan(limit)} 元` : '每道题不设花费上限'}。`
-    : '还没设置模型：题库里没有答案的关会先等着。';
+    : local.model.needsModel ? '模型服务还没选模型：题库里没有答案的关会先等着。' : '还没设置模型：题库里没有答案的关会先等着。';
   const closing = !local?.background?.closeToTray ? '退出程序以后，下次打开接着做。' : shell === 'mac' ? '关掉窗口也会在后台接着做。' : '关掉窗口也会收进托盘接着做。';
   return ['云端题库里有答案的关直接用，不花钱。', model, '已经满分的关会跳过，选做的关不做。', `程序开着就会一直做；${closing}`];
 }

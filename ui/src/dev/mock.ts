@@ -82,7 +82,7 @@ export function sampleApi(scene: string): EducoderApi {
 
   const local: LocalSettings = {
     version: '0.1.209', dataDir: 'C:\\Users\\示例\\AppData\\Roaming\\TougeMom', secretStore: 'keychain',
-    model: { configured: !['first', 'nokey'].includes(scene), keyHint: 'sk-…a1b2', baseUrl: '', model: '', priced: false, inputFen: 0, outputFen: 0, knownModels: deepSeekModels },
+    model: { configured: !['first', 'nokey'].includes(scene), needsModel: false, keyHint: 'sk-…a1b2', baseUrl: '', model: '', priced: false, inputFen: 0, outputFen: 0, knownModels: deepSeekModels },
     uploadAnswers: true, firstRunAcknowledged: !first,
     accounts: first ? [] : [
       { id: '4567890', name: '示例同学', account: '13000000000', login: 'sample-student', way: 'password', password: false, session: true, auto: scene !== 'signedout', current: signed },

@@ -124,12 +124,27 @@ func TestUnreachedLevelsAndCausesInTheConsumerView(t *testing.T) {
 	if levels[2].Cause != wantCause || levels[1].Cause != "" || homework.Cause != "" {
 		t.Fatalf("causes %q %q %q, want %q behind the generic reason only", homework.Cause, levels[1].Cause, levels[2].Cause, wantCause)
 	}
-	body, err := json.Marshal(job)
-	if err != nil {
-		t.Fatal(err)
+	// The job's own stop line: a job that stopped for a code the page cannot
+	// name carries it the same way.
+	stopped := toConsumerDetail(jobs.Job{Status: jobs.Failed, Request: jobs.Request{Mode: "submit", Scope: "homework"}, Result: json.RawMessage(`{"status":"failed","reason_code":"another_new_internal_code","levels":[{"position":1,"title":"一","status":"failed","reason_code":"another_new_internal_code"}]}`)})
+	wantJobCause := ""
+	if publishCauses {
+		wantJobCause = "another_new_internal_code"
 	}
-	if !publishCauses && strings.Contains(string(body), "brand_new_internal_code") {
-		t.Fatalf("the hosted service published an internal code: %s", body)
+	if stopped.Result.Reason != "service_followup" || stopped.Result.Cause != wantJobCause {
+		t.Fatalf("job reason %q cause %q, want the cause %q", stopped.Result.Reason, stopped.Result.Cause, wantJobCause)
+	}
+	if job.Result.Cause != "" {
+		t.Fatalf("a job stopped for a named reason carries a code: %q", job.Result.Cause)
+	}
+	for _, view := range []consumerJob{job, stopped} {
+		body, err := json.Marshal(view)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !publishCauses && (strings.Contains(string(body), "brand_new_internal_code") || strings.Contains(string(body), "another_new_internal_code")) {
+			t.Fatalf("the hosted service published an internal code: %s", body)
+		}
 	}
 	// A level still planned while its job runs is waiting, not unreached.
 	running := toConsumerDetail(jobs.Job{Status: jobs.Running, Request: jobs.Request{Mode: "submit", Scope: "course"}, Result: json.RawMessage(result)})

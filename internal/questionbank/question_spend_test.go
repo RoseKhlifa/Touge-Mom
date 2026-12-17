@@ -149,3 +149,69 @@ func TestAQuestionsSpendingAndNames(t *testing.T) {
 		t.Fatalf("limit %+v %v", one, err)
 	}
 }
+
+// A ledger from before 0.1.221 recorded calls that cannot have cost money
+// (refused at once, or never sent) at their reservation. Opening it removes
+// them once, keeps every call that may have cost money, and leaves later
+// rows alone.
+func TestOlderLedgersForgetCallsThatCouldNotHaveCostMoney(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "ledger.sqlite")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`DELETE FROM ledger_corrections`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO solver_runs(id,owner,idempotency_key,status,data_json,created_at,updated_at) VALUES('run','owner','','failed','{}',?,?)`, now(), now()); err != nil {
+		t.Fatal(err)
+	}
+	type row struct {
+		name           string
+		input, output  int64
+		reserved, cost int64
+		status, finish string
+		latency        int64
+		keep           bool
+	}
+	rows := []row{
+		{"refused at once", 0, 0, 30000, 0, "unknown", "", 274, false},
+		{"refused, cost at the reservation", 0, 0, 19247, 19247, "unknown", "", 516, false},
+		{"cut off after two minutes", 0, 0, 41002, 0, "unknown", "", 120001, true},
+		{"usage reported, cost unknown", 900, 40, 30000, 0, "unknown", "stop", 9000, true},
+		{"settled", 900, 40, 30000, 12, "settled", "stop", 300, true},
+	}
+	for _, r := range rows {
+		if _, err := s.db.Exec(`INSERT INTO usage_ledger(run_id,provider,model,pricing_version,input_tokens,cached_input_tokens,output_tokens,reserved_micro_usd,cost_micro_usd,status,finish_reason,latency_millis,created_at,question) VALUES('run','deepseek','deepseek-flash','v1',?,0,?,?,?,?,?,?,?,?)`,
+			r.input, r.output, r.reserved, r.cost, r.status, r.finish, r.latency, now(), r.name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		spent, err := s.QuestionSpend(ctx, r.name)
+		if err != nil || (spent > 0) != r.keep {
+			t.Fatalf("%s: spent %d err %v, kept=%v", r.name, spent, err, r.keep)
+		}
+	}
+	// The correction runs once: a row like the removed ones recorded later
+	// by this version (which records only calls that may have cost money)
+	// stays.
+	if _, err := s.db.Exec(`INSERT INTO usage_ledger(run_id,provider,model,pricing_version,input_tokens,cached_input_tokens,output_tokens,reserved_micro_usd,cost_micro_usd,status,finish_reason,latency_millis,created_at,question) VALUES('run','deepseek','deepseek-flash','v1',0,0,0,500,0,'unknown','',300,?,'later')`, now()); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if spent, err := s.QuestionSpend(ctx, "later"); err != nil || spent != 500 {
+		t.Fatalf("a later row was removed: %d %v", spent, err)
+	}
+}

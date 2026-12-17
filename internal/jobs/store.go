@@ -41,6 +41,7 @@ func openStore(ctx context.Context, cfg Config) (*sql.DB, error) {
 		`PRAGMA busy_timeout=5000`, `PRAGMA journal_mode=WAL`,
 		`CREATE TABLE IF NOT EXISTS async_jobs (id TEXT PRIMARY KEY, owner TEXT NOT NULL, status TEXT NOT NULL, phase TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, payload TEXT NOT NULL, target TEXT NOT NULL, idempotency_key TEXT NOT NULL DEFAULT '', mutating INTEGER NOT NULL DEFAULT 0, data BLOB NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS async_jobs_owner_created ON async_jobs(owner,created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS async_jobs_status_updated ON async_jobs(status,updated_at)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS async_jobs_idempotency ON async_jobs(owner,idempotency_key) WHERE idempotency_key <> ''`,
 		`CREATE TABLE IF NOT EXISTS async_job_keys (owner TEXT NOT NULL, key TEXT NOT NULL, payload TEXT NOT NULL, job_id TEXT NOT NULL, PRIMARY KEY(owner,key))`,
 		`INSERT OR IGNORE INTO async_job_keys(owner,key,payload,job_id) SELECT owner,idempotency_key,payload,id FROM async_jobs WHERE idempotency_key <> ''`,

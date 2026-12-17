@@ -6,6 +6,7 @@ import { progressCounts, progressTone } from './progress.js';
 import { renderUserGuidelines } from './guidelines.js';
 import { CourseDetailsCache, type CourseCacheEvent } from './course-cache.js';
 import { courseRecordIsHistorical, courseTerminalVersion, historicalCourseRecordIds, summarizeCourseWork, type CourseWorkEvidence } from './course-status.js';
+import { homeworkComplete, homeworkOpen, pastDeadline } from './homework.js';
 import { renderTickets, renderTicketDetail, type TicketState } from './tickets.js';
 import { isLocalHost, limitValue, parseYuan, renderFirstRun, renderKeyMissingNote, renderLocalSettings, renderUpdateNote, yuan, type LocalSettingsUi, type UpdateNoteUi } from './local.js';
 import type { AdminJob, AdminJobAction, AnswerJob, Course, Exercise, Homework, LocalSettings, LocalSettingsUpdate, LocalUpdate, User, QuestionBankSummary, DailyServiceSummary, SupportTicketDetail, TicketCategory, TicketStatus } from './types.js';
@@ -191,7 +192,7 @@ function scheduleSmsCooldown(): void {
 }
 function resetSession(message = ''): void {
   loginRevision++; void stopWechatAttempt().catch(() => {});
-  jobActions.clear(); adminJobActions.clear(); homeworkRetryKeys.clear(); jobDialog = null; adminJobDialog = null; homeworkSync.clear(); homeworkJobObservations.clear(); jobDetails.clear(); adminJobDetails.clear();
+  jobActions.clear(); adminJobActions.clear(); homeworkRetryKeys.clear(); startKeys.clear(); jobDialog = null; adminJobDialog = null; homeworkSync.clear(); homeworkJobObservations.clear(); jobDetails.clear(); adminJobDetails.clear();
   userTickets = emptyTickets(); adminTickets = emptyTickets(); ticketDialog = null; ticketRetryKeys.clear(); ticketFormDrafts.clear();
   renderedHTML = ''; renderedView = ''; stopAdminPoll(); generation++; jobsRevision++; coursesRevision++; adminRevision++; modalRevision++; bankRevision++; bankLoadedAt = 0; todayRevision++; todayLoadedAt = 0; todayLoadedDate = ''; guidelinesSource = 'login'; passwordVisible = false; loginMode = 'password'; smsCooldownUntil = 0; stopSmsCooldown(); stopPoll(); courseDialog = null; courseCache.clear();
   Object.assign(state, { user: null, page: 'courses', courses: [], jobs: [], selected: [], loading: false, signingIn: false, sendingCode: false, creating: false, notice: '', loginError: message, loginNotice: '', modal: '', modalKind: '', modalAction: null, search: '', progressHistoryOpen: false, questionBank: null, bankLoading: false, bankUnavailable: false, todaySummary: null, todayLoading: false, todayUnavailable: false, admin: { overview: {}, users: [], jobs: [], audit: [], loading: false, error: false, userSearch: '', userFilter: 'all' } });
@@ -575,15 +576,6 @@ function pendingHomeworkTotal(): { total: number; courses: number; known: boolea
   }
   return { total, courses, known };
 }
-/** homeworkPastDeadline reads the classroom deadline as Beijing wall time. */
-function homeworkPastDeadline(homework: Homework): boolean {
-  if (/已截止|已结束|closed|expired/i.test(homework.status)) return true;
-  const deadline = homework.deadline?.trim() ?? '';
-  if (!deadline) return false;
-  const explicitZone = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?$/.test(deadline) ? `${deadline.replace(' ', 'T')}+08:00` : deadline;
-  const endsAt = Date.parse(explicitZone);
-  return Number.isFinite(endsAt) && endsAt <= Date.now();
-}
 /**
  * homeworkAttention names the assignments a settled job left needing
  * attention, so a card's squares carry the same states as the task sheet
@@ -626,7 +618,7 @@ function courseSquares(course: Course): string {
     if (homeworkComplete(homework)) return '<i class="done"></i>';
     if (homeworkPending(course.identifier, homework.id)) return '<i class="run"></i>';
     if (attention.ids.has(homework.id) || attention.titles.has(homework.name.trim())) return '<i class="warn"></i>';
-    return homeworkPastDeadline(homework) ? '<i class="past"></i>' : '<i></i>';
+    return pastDeadline(homework) ? '<i class="past"></i>' : '<i></i>';
   }).join('');
   const done = shixun.filter(homeworkComplete).length;
   return `<div class="squares" role="img" aria-label="${e(`${shixun.length} 份作业，完成 ${done} 份`)}">${cells}</div>`;
@@ -652,6 +644,7 @@ function courseFootState(course: Course, summary: HomeworkSummary): string {
   if (!shixun.length) return `<span class="state muted">${summary.commonPending > 0 ? '图文作业待提交' : '无需处理'}</span>`;
   if (summary.runnableCount === 0) {
     if (summary.commonPending > 0) return `<span class="state">图文作业待提交${tally}</span>`;
+    if (done < shixun.length) return `<span class="state muted">剩下的已截止${tally}</span>`;
     return `<span class="state done"><span class="tick">${icon('tick')}</span>全部完成 · ${shixun.length} 份</span>`;
   }
   if (matching.some(job => serviceStatus(job) === 'support')) return `<span class="state run">${icon('bang')}需要跟进${tally}</span>`;
@@ -726,7 +719,7 @@ function renderCourseCard(course: Course): string {
   // A read still in flight does not unseal a finished course: the figures on
   // the card are the ones the page has, and a failed read is the one case
   // where they may already be out of date.
-  const allDone = Boolean(cached && shixun.length > 0 && summary.runnableCount === 0 && summary.sync !== 'error');
+  const allDone = Boolean(cached && shixun.length > 0 && summary.runnableCount === 0 && shixun.every(homeworkComplete) && summary.sync !== 'error');
   // The box stays on the card even when the course cannot be scheduled: a
   // disabled box says "not this one, not now", where a missing box would read
   // as if selection did not exist.
@@ -792,20 +785,12 @@ function commonHomeworkStatus(homework: Homework): { label: string; tone: string
   if (homework.submissionStatus === 'not_submitted') return { label: '待提交', tone: 'waiting' };
   return { label: '状态待确认', tone: 'waiting' };
 }
-function homeworkComplete(homework: Homework): boolean {
-  return Boolean(homework.requiredProgressKnown && homework.requiredChallengeCount !== undefined && (homework.finishedRequiredChallengeCount ?? 0) >= homework.requiredChallengeCount);
-}
 function homeworkManualEligible(course: Course, homework: Homework): boolean {
-  if (course.ended || homework.homeworkKind !== 'shixun' || homework.automaticSupported !== true || homework.canEnter === false
-    || !homework.requiredProgressKnown || homework.requiredChallengeCount === undefined || homework.finishedRequiredChallengeCount === undefined
-    || homeworkComplete(homework) || /已截止|已结束|未发布|未开始|closed|expired/i.test(homework.status)) return false;
-  // Naive upstream classroom timestamps use Beijing time. Undated entries
-  // still come from the server's open-homework catalog and are checked again.
-  const deadline = homework.deadline?.trim() ?? '';
-  const explicitZone = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?$/.test(deadline)
-    ? `${deadline.replace(' ', 'T')}+08:00` : deadline;
-  const endsAt = Date.parse(explicitZone);
-  return !Number.isFinite(endsAt) || endsAt > Date.now();
+  // Undated entries come from the server's open-homework catalog, and the
+  // server checks the deadline again when the work starts.
+  return !course.ended && homework.homeworkKind === 'shixun' && homework.automaticSupported === true && homework.canEnter !== false
+    && homework.requiredProgressKnown === true && homework.requiredChallengeCount !== undefined && homework.finishedRequiredChallengeCount !== undefined
+    && !homeworkComplete(homework) && homeworkOpen(homework);
 }
 function homeworkPending(course: string, homeworkID: number): boolean {
   return state.jobs.some(job => serviceJob(job) && pendingJob(job) && (job.request.scope === 'all'
@@ -829,7 +814,7 @@ function renderCourseDetail(dialog: CourseDialog): string {
     : shixun.length ? `<p class="muted sheet-note">只处理必做关卡，做完的会跳过。</p><ul class="plain">${shixun.map(homework => {
       const complete = homeworkComplete(homework);
       const running = homeworkPending(course.identifier, homework.id);
-      const past = !complete && homeworkPastDeadline(homework);
+      const past = !complete && pastDeadline(homework);
       const late = !complete && !past && homework.lateSubmission === true;
       const mark = complete ? `<span class="mark done">${icon('tick')}</span>`
         : running ? '<span class="mark"><span class="pulse"></span></span>'
@@ -873,7 +858,7 @@ function renderCourseDetail(dialog: CourseDialog): string {
   const refreshed = dialog.updatedAt[tab] ? new Date(dialog.updatedAt[tab]).toLocaleTimeString('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
   const sync = dialog.loading[tab] ? (hasData ? '正在更新…' : '') : dialog.failed[tab] && hasData ? '没更新上，还是上次的结果' : refreshed ? `${refreshed} 同步` : '';
   const verdict = summary.ready
-    ? summary.runnableCount ? `还差 <b>${summary.runnableCount} 份</b>必做作业` : shixun.length ? '<b>必做作业都完成了</b>' : '没有必做作业'
+    ? summary.runnableCount ? `还差 <b>${summary.runnableCount} 份</b>必做作业` : !shixun.length ? '没有必做作业' : shixun.every(homeworkComplete) ? '<b>必做作业都完成了</b>' : '剩下的作业已截止'
     : '正在核对作业';
   const meta = [course.teacherName || '', course.studentCount === undefined ? '' : `${cn(course.studentCount)} 人`].filter(Boolean).join(' · ');
   const tabs: Array<[DetailTab, string, number | null]> = [['homework', '课程实验', homeworks === null ? null : shixun.length], ['common', '图文作业', homeworks === null ? null : common.length], ['exercise', '在线考试', exercises === null ? null : exercises.length]];
@@ -1449,17 +1434,50 @@ async function startService(all: boolean, selected: string[]): Promise<void> {
   jobsRevision++; stopPoll();
   const session = generation; state.modal = ''; state.modalAction = null; state.creating = true; render();
   const requests = all ? [{ scope: 'all' as const, mode: 'submit' as const }] : selected.map(course => ({ scope: 'course' as const, course, mode: 'submit' as const }));
-  const responses = await Promise.allSettled(requests.map(request => api.createJob({ ...request, idempotency_key: crypto.randomUUID() })));
+  const responses = await Promise.allSettled(requests.map(request => {
+    const key = startKey(JSON.stringify(request));
+    return api.createJob({ ...request, idempotency_key: key.key }).then(job => { key.settle(); return job; }, (error: unknown) => { if (refusedRequest(error)) key.settle(); throw error; });
+  }));
   if (session !== generation) return;
-  let accepted = 0; let expired = false;
+  let accepted = 0; let expired = false; let refused: unknown = null; let unknown = false;
   for (const response of responses) {
     if (response.status === 'fulfilled') { accepted++; state.jobs = [response.value, ...state.jobs.filter(job => job.id !== response.value.id)]; }
     else if (response.reason instanceof ApiRequestError && response.reason.isSessionExpired) expired = true;
+    else if (refusedRequest(response.reason)) refused ??= response.reason;
+    else unknown = true;
   }
   if (expired) { resetSession('登录已过期，请重新登录后查看进度。'); return; }
-  state.creating = false; state.selected = [];
-  state.notice = accepted === responses.length ? '已收到你的请求，接下来交给我们。完成进度会自动更新。' : '你的请求正在核对，请先查看完成进度，无需重复提交。';
+  state.creating = false;
+  if (!accepted && !unknown) {
+    // Nothing was started: say why, and stay where the student can act on it.
+    state.notice = `没能开始：${refusedText(refused)}`;
+    render(); return;
+  }
+  state.selected = [];
+  state.notice = accepted === responses.length ? '已收到你的请求，接下来交给我们。完成进度会自动更新。'
+    : refused ? `开始了 ${accepted} 项，另外的没能开始：${refusedText(refused)}`
+    : '有的请求没有收到回复，请先查看完成进度；再点一次开始不会重复做。';
   state.page = 'progress'; render(); void loadJobs();
+}
+/**
+ * startKey is the idempotency key of a start request: the same for a target
+ * pressed again within a few minutes, so a lost reply followed by a second
+ * press finds the first job instead of queuing a duplicate whole pass. A reply
+ * of either kind settles it.
+ */
+const startKeys = new Map<string, { key: string; at: number }>();
+function startKey(target: string): { key: string; settle: () => void } {
+  const kept = startKeys.get(target);
+  const entry = kept && Date.now() - kept.at < 5 * 60_000 ? kept : { key: crypto.randomUUID(), at: Date.now() };
+  startKeys.set(target, entry);
+  return { key: entry.key, settle: () => startKeys.delete(target) };
+}
+/** refusedRequest: the service answered and did not start the job. */
+function refusedRequest(error: unknown): boolean {
+  return error instanceof ApiRequestError && error.status >= 400 && error.status < 500 && !error.isSessionExpired;
+}
+function refusedText(error: unknown): string {
+  return error instanceof ApiRequestError && error.message ? error.message : '请稍后再试';
 }
 function jobDetailContent(job: AnswerJob, historical: boolean): string {
   const archived = historical || !consumerCurrentJobs().some(current => current.id === job.id);
@@ -1676,7 +1694,10 @@ function confirmExercise(course: Course, exercise: Exercise): void {
       const response = await api.createJob({ scope: 'exercise', course: course.identifier, exercise_id: exercise.id, mode: 'submit', idempotency_key: crypto.randomUUID() });
       if (session !== generation) return;
       state.jobs = [response, ...state.jobs.filter(job => job.id !== response.id)]; state.page = 'progress'; state.notice = '考试任务已创建，完成进度会自动更新。';
-    } catch (error) { if (session !== generation || handleError(error)) return; state.notice = '考试任务正在核对，请查看完成进度，无需重复提交。'; }
+    } catch (error) {
+      if (session !== generation || handleError(error)) return;
+      state.notice = refusedRequest(error) ? `没能开始这场考试：${refusedText(error)}` : '考试任务正在核对，请查看完成进度，无需重复提交。';
+    }
     if (session === generation) { state.creating = false; render(); void loadJobs(); }
   });
 }
@@ -1703,7 +1724,10 @@ async function startHomework(courseID: string, homeworkID: number): Promise<void
     state.notice = '单份作业任务已创建，已完成关卡会自动跳过，完成进度会自动更新。'; closeModal();
   } catch (error) {
     if (session !== generation || handleError(error)) return;
-    state.notice = '尚未确认单份作业任务，请先查看完成进度后重试；重复操作会核对同一请求。';
+    if (refusedRequest(error)) {
+      homeworkRetryKeys.delete(target);
+      state.notice = `没能开始这份作业：${refusedText(error)}`;
+    } else state.notice = '尚未确认单份作业任务，请先查看完成进度后重试；重复操作会核对同一请求。';
   } finally {
     if (session === generation) { state.creating = false; render(); void loadJobs(); }
   }

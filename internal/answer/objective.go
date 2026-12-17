@@ -82,6 +82,8 @@ type ObjectiveResult struct {
 	Duration          time.Duration      `json:"duration"`
 	CostMicroUSD      int64              `json:"cost_micro_usd"`
 	CostKnown         bool               `json:"cost_known"`
+	// Answered: see Result.Answered.
+	Answered bool `json:"answered,omitempty"`
 }
 
 // ObjectiveProvider is the separate model contract for non-code tasks.
@@ -602,23 +604,23 @@ func (d *DeepSeek) GenerateObjective(ctx context.Context, req ObjectiveRequest) 
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+d.apiKey)
 	httpReq.Header.Set("Content-Type", "application/json")
-	resp, err := d.client.Do(httpReq)
+	resp, sent, err := sendTracked(d.client, httpReq)
 	if err != nil {
-		return ObjectiveResult{Duration: time.Since(started)}, providerNetworkError(callCtx, err, true)
+		return ObjectiveResult{Duration: time.Since(started)}, providerNetworkError(callCtx, err, sent)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return ObjectiveResult{Duration: time.Since(started)}, &Error{Kind: "response_read_failed", HTTPStatus: resp.StatusCode, BilledUnknown: true}
+		return ObjectiveResult{Duration: time.Since(started)}, replyFailure("response_read_failed", resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return ObjectiveResult{Duration: time.Since(started)}, providerHTTPError(resp.StatusCode, resp.Header)
 	}
 	var decoded chatResponse
 	if err := json.Unmarshal(raw, &decoded); err != nil {
-		return ObjectiveResult{Duration: time.Since(started)}, &Error{Kind: "invalid_provider_response"}
+		return ObjectiveResult{Duration: time.Since(started), Answered: true}, &Error{Kind: "invalid_provider_response"}
 	}
-	result := ObjectiveResult{ProviderRequestID: decoded.ID, Model: decoded.Model, Duration: time.Since(started)}
+	result := ObjectiveResult{ProviderRequestID: decoded.ID, Model: decoded.Model, Duration: time.Since(started), Answered: true}
 	if decoded.Usage != nil {
 		u := decoded.Usage
 		miss := u.PromptCacheMissTokens

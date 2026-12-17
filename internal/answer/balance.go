@@ -83,8 +83,11 @@ func validBalanceAmount(s string) bool {
 	return digits > 0
 }
 
-func providerNetworkError(ctx context.Context, err error, billedUnknown bool) *Error {
-	result := &Error{Kind: "network_error", Retryable: true, BilledUnknown: billedUnknown}
+// providerNetworkError is a call that got no reply. sent says the service may
+// have had the whole request (sendTracked), and only then may it have cost
+// money; a balance or model-list request never does.
+func providerNetworkError(ctx context.Context, err error, sent bool) *Error {
+	result := &Error{Kind: "network_error", Retryable: true, BilledUnknown: sent}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		result.Kind = "timeout"
 	} else if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {

@@ -188,7 +188,7 @@ func TestSettingsRejectBadInput(t *testing.T) {
 		}
 	}
 	for base, want := range map[string]string{"https://api.deepseek.com": "https://api.deepseek.com", "http://127.0.0.1:8000/v1": "http://127.0.0.1:8000/v1", "http://localhost:11434": "http://localhost:11434/v1"} {
-		r := settingsOf(t, call(t, app, http.MethodPost, "/api/local/settings", `{"model_base_url":"`+base+`/"}`, nil))
+		r := settingsOf(t, call(t, app, http.MethodPost, "/api/local/settings", `{"model_base_url":"`+base+`/","model":"qwen3-coder"}`, nil))
 		if r.Model.BaseURL != want {
 			t.Errorf("base=%q want %q", r.Model.BaseURL, want)
 		}
@@ -251,7 +251,7 @@ func TestModelTestReadsTheBalance(t *testing.T) {
 	if got := result(); got.OK || got.Error != "not_configured" {
 		t.Fatalf("without key: %+v", got)
 	}
-	settingsOf(t, call(t, app, http.MethodPost, "/api/local/settings", `{"api_key":"sk-test-0123456789","model_base_url":"`+provider.URL+`"}`, nil))
+	settingsOf(t, call(t, app, http.MethodPost, "/api/local/settings", `{"api_key":"sk-test-0123456789","model_base_url":"`+provider.URL+`","model":"deepseek-v4-pro"}`, nil))
 	if got := result(); !got.OK || len(got.Balances) != 1 || got.Balances[0].Total != "9.50" || got.Balances[0].Currency != "CNY" {
 		t.Fatalf("balance: %+v", got)
 	}
@@ -336,5 +336,60 @@ func TestInstallationNumberIsKeptAndTheCloudBankShown(t *testing.T) {
 	}
 	if _, err := Open(Options{DataDir: t.TempDir(), StaticDir: static, Secrets: NewMemorySecrets(), CloudBankURL: "http://api.touge.mom"}); err == nil {
 		t.Fatal("accepted a bank over plain http")
+	}
+}
+
+// A service other than DeepSeek's needs a model: saving it without one is
+// refused, and settings an earlier version saved that way are shown as not
+// set up, so work waits instead of sending DeepSeek's model names to a
+// service that refuses them.
+func TestAnotherServiceNeedsAModel(t *testing.T) {
+	dir := t.TempDir()
+	app := openTest(t, dir, NewMemorySecrets())
+	settingsOf(t, call(t, app, http.MethodPost, "/api/local/settings", `{"api_key":"sk-relay-0123456789"}`, nil))
+	for name, body := range map[string]string{
+		"address without model": `{"model_base_url":"https://relay.example.org/v1"}`,
+		"model cleared":         `{"model_base_url":"https://relay.example.org/v1","model":""}`,
+	} {
+		r := call(t, app, http.MethodPost, "/api/local/settings", body, nil)
+		if r.Status != http.StatusBadRequest || !strings.Contains(r.Body, "MODEL_REQUIRED") {
+			t.Fatalf("%s: status=%d body=%s", name, r.Status, r.Body)
+		}
+	}
+	v := settingsOf(t, call(t, app, http.MethodPost, "/api/local/settings", `{"model_base_url":"https://relay.example.org/v1","model":"qwen3-coder"}`, nil))
+	if !v.Model.Configured || v.Model.NeedsModel || v.Model.Model != "qwen3-coder" {
+		t.Fatalf("with a model: %+v", v.Model)
+	}
+	// DeepSeek's address leaves the model to the client.
+	v = settingsOf(t, call(t, app, http.MethodPost, "/api/local/settings", `{"model_base_url":"","model":""}`, nil))
+	if !v.Model.Configured || v.Model.NeedsModel {
+		t.Fatalf("DeepSeek: %+v", v.Model)
+	}
+
+	// Settings an earlier version saved without a model.
+	if err := saveSettings(dir, settings{ModelBaseURL: "https://relay.example.org/v1", QuestionSpendLimitFen: 50}); err != nil {
+		t.Fatal(err)
+	}
+	secrets := NewMemorySecrets()
+	if err := secrets.Set(modelKeySecret, "sk-relay-0123456789"); err != nil {
+		t.Fatal(err)
+	}
+	old := openTest(t, dir, secrets)
+	v = settingsOf(t, call(t, old, http.MethodGet, "/api/local/settings", "", nil))
+	if v.Model.Configured || !v.Model.NeedsModel || v.Model.KeyHint == "" {
+		t.Fatalf("old settings: %+v", v.Model)
+	}
+	if old.runtime.ModelConfigured() {
+		t.Fatal("work would send DeepSeek's model names to another service")
+	}
+	r := call(t, old, http.MethodPost, "/api/local/model-test", `{}`, nil)
+	if !strings.Contains(r.Body, "model_required") {
+		t.Fatalf("model test: %s", r.Body)
+	}
+	// Other settings can still be changed; choosing the model completes it.
+	settingsOf(t, call(t, old, http.MethodPost, "/api/local/settings", `{"upload_answers":false}`, nil))
+	v = settingsOf(t, call(t, old, http.MethodPost, "/api/local/settings", `{"model":"qwen3-coder"}`, nil))
+	if !v.Model.Configured || v.Model.NeedsModel || !old.runtime.ModelConfigured() {
+		t.Fatalf("model chosen: %+v", v.Model)
 	}
 }

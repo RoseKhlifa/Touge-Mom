@@ -1,6 +1,9 @@
 package jobs
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // AdminRecord is used only by an application handler that has authenticated
 // an administrator. It deliberately has no credentials or executable closure.
@@ -40,6 +43,27 @@ func (m *Manager) AdminList(ctx context.Context, limit int) ([]AdminRecord, erro
 		}
 	}
 	return out, nil
+}
+
+// FailedSince lists every job that failed at or after since, oldest first, as
+// stored: a failed job is terminal, so no live copy can be fresher. The
+// automatic retry reads its candidates here rather than from the newest few
+// jobs, which a wave of sign-ins (each one queues a scan) pushes out of sight.
+func (m *Manager) FailedSince(ctx context.Context, since time.Time) ([]AdminRecord, error) {
+	rows, err := m.db.QueryContext(ctx, `SELECT owner,payload,target,mutating,data FROM async_jobs WHERE status=? AND updated_at>=? ORDER BY updated_at, rowid`, string(Failed), since.UnixNano())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AdminRecord{}
+	for rows.Next() {
+		s, e := readStored(rows)
+		if e != nil {
+			return nil, e
+		}
+		out = append(out, AdminRecord{Job: clone(s.Job), OwnerID: s.owner})
+	}
+	return out, rows.Err()
 }
 
 func (m *Manager) AdminGet(ctx context.Context, id string) (AdminRecord, error) {

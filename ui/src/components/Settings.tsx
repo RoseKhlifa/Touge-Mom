@@ -33,7 +33,9 @@ function ModelPage() {
   const [key, setKey] = useState('');
   const [serviceOpen, setServiceOpen] = useState(false);
   const m = local.model;
-  const configured = m.configured;
+  // The key card is about the key: one saved for a service still waiting for
+  // its model is saved all the same, and can be replaced or tested.
+  const configured = m.configured || m.needsModel && m.keyHint !== '';
   const memory = local.secretStore === 'memory';
   const saveKey = async (): Promise<void> => {
     if (!key.trim()) { toast('先粘贴 key。', 'warn'); return; }
@@ -78,8 +80,8 @@ function ModelPage() {
       <Sub>模型服务</Sub>
       <div className="cards">
         {serviceOpen ? <ServiceEditor onDone={() => setServiceOpen(false)} /> : (
-          <Card icon="monitor" title={providerName(m.baseUrl)}
-            desc={<><span className="num path">{m.baseUrl || 'api.deepseek.com'}</span><br />模型：{m.model ? <span className="num">{m.model}</span> : '自动，按题目难度选'}
+          <Card icon="monitor" title={providerName(m.baseUrl)} tone={m.needsModel ? 'warn' : undefined}
+            desc={<><span className="num path">{m.baseUrl || 'api.deepseek.com'}</span><br />模型：{m.model ? <span className="num">{m.model}</span> : m.needsModel ? '还没选，选好以前用不了这个服务' : '自动，按题目难度选'}
               {m.priced ? <> · 每百万 token 输入 <span className="num">{yuan(m.inputFen)}</span> 元、输出 <span className="num">{yuan(m.outputFen)}</span> 元</> : null}</>}>
             <button type="button" className="btn sm" onClick={() => setServiceOpen(true)}>更改…</button>
           </Card>
@@ -126,6 +128,7 @@ function ServiceEditor({ onDone }: { onDone: () => void }) {
     if (!result.models.length) setListError('这个服务没有列出模型，可以直接填模型名');
   };
   const save = async (): Promise<void> => {
+    if (!deepseek && !name) { toast('用 DeepSeek 以外的服务要选一个模型：点“获取模型”从列表里选，或者照它的文档填。', 'warn', 5000); return; }
     const update: LocalSettingsUpdate = { model_base_url: base.trim(), model: name };
     if (priced) {
       const inputFen = parseYuan(input), outputFen = parseYuan(output);
@@ -142,7 +145,7 @@ function ServiceEditor({ onDone }: { onDone: () => void }) {
   const note = listing ? '正在获取…' : listError ? listError
     : listed ? `这个服务有 ${listed.length} 个模型，点右边的箭头选一个，也可以直接填`
       : deepseek ? '空着就是自动：简单的关用 deepseek-flash，难的换 deepseek-v4-pro（推荐）'
-        : '点“获取模型”看这个服务有哪些模型，也可以直接填模型名';
+        : '必须选一个：点“获取模型”看这个服务有哪些模型，也可以直接填模型名';
   return (
     <div className="svc" role="group" aria-label="更改模型服务">
       <div className="svc-f">

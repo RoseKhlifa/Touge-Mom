@@ -289,22 +289,16 @@ func (d *DeepSeek) Generate(ctx context.Context, req Request) (Result, error) {
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+d.apiKey)
 	httpReq.Header.Set("Content-Type", "application/json")
-	resp, err := d.client.Do(httpReq)
+	resp, sent, err := sendTracked(d.client, httpReq)
 	if err != nil {
-		kind := "network_error"
-		retryable := true
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(callCtx.Err(), context.DeadlineExceeded) {
-			kind = "timeout"
-		} else if errors.Is(err, context.Canceled) || errors.Is(callCtx.Err(), context.Canceled) {
-			kind = "canceled"
-			retryable = false
-		}
-		return Result{Duration: time.Since(started)}, &Error{Kind: kind, Retryable: retryable, BilledUnknown: true}
+		return Result{Duration: time.Since(started)}, providerNetworkError(callCtx, err, sent)
 	}
 	defer resp.Body.Close()
 	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxProgrammingResponseBytes+1))
 	if int64(len(respBody)) > maxProgrammingResponseBytes {
-		return Result{Duration: time.Since(started)}, &Error{Kind: "response_too_large", HTTPStatus: resp.StatusCode, BilledUnknown: true, ResponsePhase: "body", ReadCause: "read", BytesRead: int64(len(respBody)), ExpectedBytes: resp.ContentLength}
+		failure := replyFailure("response_too_large", resp.StatusCode)
+		failure.ResponsePhase, failure.ReadCause, failure.BytesRead, failure.ExpectedBytes = "body", "read", int64(len(respBody)), resp.ContentLength
+		return Result{Duration: time.Since(started)}, failure
 	}
 	if readErr != nil {
 		cause := "read"
@@ -319,16 +313,19 @@ func (d *DeepSeek) Generate(ctx context.Context, req Request) (Result, error) {
 		// Receiving response headers does not establish whether generation was
 		// charged. Keep the reservation, and do not automatically repeat a 200
 		// response whose body was interrupted, even when its deadline expired.
-		return Result{Duration: time.Since(started)}, &Error{Kind: "response_read_failed", HTTPStatus: resp.StatusCode, Retryable: resp.StatusCode >= 500, BilledUnknown: true, ResponsePhase: "body", ReadCause: cause, BytesRead: int64(len(respBody)), ExpectedBytes: resp.ContentLength, RetryAfterSeconds: retryAfterSeconds(resp.Header.Get("Retry-After"), time.Now())}
+		failure := replyFailure("response_read_failed", resp.StatusCode)
+		failure.Retryable, failure.ResponsePhase, failure.ReadCause, failure.BytesRead, failure.ExpectedBytes = resp.StatusCode >= 500, "body", cause, int64(len(respBody)), resp.ContentLength
+		failure.RetryAfterSeconds = retryAfterSeconds(resp.Header.Get("Retry-After"), time.Now())
+		return Result{Duration: time.Since(started)}, failure
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return Result{Duration: time.Since(started)}, providerHTTPError(resp.StatusCode, resp.Header)
 	}
 	var decoded chatResponse
 	if err := json.Unmarshal(respBody, &decoded); err != nil {
-		return Result{Duration: time.Since(started)}, &Error{Kind: "invalid_provider_response"}
+		return Result{Duration: time.Since(started), Answered: true}, &Error{Kind: "invalid_provider_response"}
 	}
-	result := Result{ProviderRequestID: decoded.ID, Model: decoded.Model, Duration: time.Since(started)}
+	result := Result{ProviderRequestID: decoded.ID, Model: decoded.Model, Duration: time.Since(started), Answered: true}
 	if decoded.Usage != nil {
 		u := decoded.Usage
 		cacheMiss := u.PromptCacheMissTokens

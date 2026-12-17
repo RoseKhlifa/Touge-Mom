@@ -28,8 +28,11 @@ type consumerJob struct {
 	Progress  *consumerProgress `json:"progress,omitempty"`
 }
 type consumerResult struct {
-	Attention          string             `json:"attention,omitempty"`
-	Reason             string             `json:"reason,omitempty"`
+	Attention string `json:"attention,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	// Cause is the code behind a generic job-level reason, published by the
+	// single-user build only, as for an item (consumerItem.Cause).
+	Cause              string             `json:"cause,omitempty"`
 	AutoRetry          *consumerAutoRetry `json:"auto_retry,omitempty"`
 	Title              string             `json:"title,omitempty"`
 	ExerciseID         int64              `json:"exercise_id,omitempty"`
@@ -484,6 +487,7 @@ func consumerView(j jobs.Job, detail bool) consumerJob {
 			// nothing a user can act on, "Educoder is busy" does.
 			child := firstAttentionReason(out.Result.Homeworks, out.Result.Levels)
 			out.Result.Reason = consumerReason(specificReason(summary.ReasonCode), specificReason(summary.StopReason), child, summary.ReasonCode, summary.StopReason, summary.Status)
+			out.Result.Cause = publicCause(out.Result.Reason, firstCode(specificReason(summary.ReasonCode), specificReason(summary.StopReason), firstAttentionCause(out.Result.Homeworks, out.Result.Levels), summary.ReasonCode, summary.StopReason, summary.Status))
 		}
 	}
 	if req.Scope == "homework" {
@@ -570,6 +574,28 @@ func firstAttentionReason(groups ...[]consumerItem) string {
 		for _, item := range items {
 			if item.Status != "completed" && item.Reason != "" && item.Reason != "service_followup" {
 				return item.Reason
+			}
+		}
+	}
+	return ""
+}
+
+// firstCode is the first of values that is set.
+func firstCode(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// firstAttentionCause is the first unfinished item's published cause.
+func firstAttentionCause(groups ...[]consumerItem) string {
+	for _, items := range groups {
+		for _, item := range items {
+			if item.Status != "completed" && item.Cause != "" {
+				return item.Cause
 			}
 		}
 	}

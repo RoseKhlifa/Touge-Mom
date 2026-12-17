@@ -21,7 +21,7 @@ export const stageLabels: Record<string, string> = {
   selftesting: '公开自测', selftest: '公开自测', environment_retry: '重试自测环境',
   resetting: '重置代码仓库', submitting: '正式提交', evaluating: '正式评测', polling: '读取评测结果',
   verifying: '核验成绩', verified: '已核验成绩', reconciling: '核对提交结果',
-  service_pending: '等待跟进', running: '正在处理', processing: '正在处理',
+  service_pending: '这关先放下，接着做后面的', running: '正在处理', processing: '正在处理',
   completed: '处理结束', failed: '处理结束', canceled: '已停止', working: '正在处理',
 };
 

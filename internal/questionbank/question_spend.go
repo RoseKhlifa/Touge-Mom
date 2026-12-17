@@ -71,6 +71,9 @@ func migrateQuestionSpend(tx *sql.Tx) error {
 	if _, err = tx.Exec(questionSpendSchema); err != nil {
 		return err
 	}
+	if err = forgetRefusedCalls(tx); err != nil {
+		return err
+	}
 	if !added {
 		return nil
 	}
@@ -89,6 +92,38 @@ SELECT l.question,'',0,p.title,? FROM usage_ledger l JOIN solver_runs r ON r.id=
 	_, err = tx.Exec(`INSERT OR IGNORE INTO question_labels(question,homework,position,title,updated_at)
 SELECT l.question,'',0,json_extract(r.data_json,'$.result.title'),? FROM usage_ledger l JOIN solver_runs r ON r.id=l.run_id
  WHERE l.question LIKE 'exercise:%' AND json_valid(r.data_json) AND COALESCE(json_extract(r.data_json,'$.result.title'),'')<>'' GROUP BY l.question`, stamp)
+	return err
+}
+
+// refusedCallsForgotten marks a ledger whose calls recorded before 0.1.221 were
+// checked by forgetRefusedCalls.
+const refusedCallsForgotten = "refused_calls_forgotten"
+
+// forgetRefusedCalls, once per ledger, removes the calls recorded before
+// 0.1.221 that cannot have cost money. Those versions recorded every failed
+// call at its reservation, including the ones the service refused and the
+// ones that never reached it, so a wrong key or a service outage used up the
+// question's and the month's limits. The rows do not say which call failed
+// how, but a call that came back within a minute with no usage, no finish
+// reason and no cost above its reservation was turned away or never
+// connected: a reply cut off after the answer was generated, or a gateway
+// giving up on a slow one, comes after a minute or more. Slower calls may
+// have generated and stay. (Production, 2026-12-17: of 14 such rows the 9
+// under a minute were HTTP 503 and 402 refusals; the other 5 were replies cut
+// off after two and four minutes.)
+func forgetRefusedCalls(tx *sql.Tx) error {
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS ledger_corrections (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		return err
+	}
+	var done int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM ledger_corrections WHERE name=?`, refusedCallsForgotten).Scan(&done); err != nil || done > 0 {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM usage_ledger WHERE status<>'settled' AND input_tokens=0 AND cached_input_tokens=0 AND output_tokens=0
+ AND finish_reason='' AND cost_micro_usd<=reserved_micro_usd AND latency_millis<60000`); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`INSERT INTO ledger_corrections(name,applied_at) VALUES(?,?)`, refusedCallsForgotten, now())
 	return err
 }
 

@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -324,6 +325,33 @@ func TestWeChatPollContinuesFromTheObservedStateAndDropsAConsumedQR(t *testing.T
 	}
 	if w := wechatRequest(app, "image", cookie); w.Code != http.StatusGone {
 		t.Fatalf("consumed QR still served: %d", w.Code)
+	}
+}
+
+// Many callers together filling the store do not lock out the next student:
+// a full store ends the oldest attempt of whoever holds the most.
+func TestWeChatFullStoreMakesRoomForTheNextStudent(t *testing.T) {
+	fake := &wechatFakeClient{}
+	app := NewServerWithFactory(DefaultConfig(), func(string) EducoderClient { return fake })
+	start := func(peer string) int {
+		r := httptest.NewRequest(http.MethodPost, "/api/auth/wechat/start", strings.NewReader("{}"))
+		r.RemoteAddr = peer
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, r)
+		return w.Code
+	}
+	for source := 0; source < wechatAttemptCapacity/wechatAttemptsPerSource; source++ {
+		for i := 0; i < wechatAttemptsPerSource; i++ {
+			if code := start(fmt.Sprintf("172.18.1.%d:4000", source+1)); code != http.StatusOK {
+				t.Fatalf("filling the store: %d", code)
+			}
+		}
+	}
+	if code := start("172.18.2.1:4000"); code != http.StatusOK {
+		t.Fatalf("a student was locked out of a full store: %d", code)
+	}
+	if got := len(app.wechatLogins.attempts); got != wechatAttemptCapacity {
+		t.Fatalf("store holds %d attempts, want %d", got, wechatAttemptCapacity)
 	}
 }
 

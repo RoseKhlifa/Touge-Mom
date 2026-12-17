@@ -887,21 +887,26 @@ func (s *Service) runObjective(ctx context.Context, client *educoder.Client, req
 			if generated.Model == "" {
 				generated.Model = profile.Model
 			}
-			if !generated.CostKnown && generated.CostMicroUSD < estimate.CostMicroUSD {
-				generated.CostMicroUSD = estimate.CostMicroUSD
+			// A call that cannot have cost money is not recorded; see the
+			// programming solver.
+			var usageErr error
+			if generated.Charged(e) {
+				if !generated.CostKnown && generated.CostMicroUSD < estimate.CostMicroUSD {
+					generated.CostMicroUSD = estimate.CostMicroUSD
+				}
+				r.CostMicroUSD += generated.CostMicroUSD
+				status := "unknown"
+				if generated.CostKnown {
+					status = "settled"
+				}
+				usageCtx, usageCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+				priceVersion := estimate.PriceVersion
+				if priceVersion == "" {
+					priceVersion = "provider-reported"
+				}
+				usageErr = s.store.RecordUsage(usageCtx, questionbank.Usage{RunID: r.RunID, Question: question, Provider: "deepseek", Model: generated.Model, PricingVersion: priceVersion, InputTokens: generated.Usage.PromptTokens, CachedInputTokens: generated.Usage.CacheHitTokens, OutputTokens: generated.Usage.CompletionTokens, ReservedMicroUSD: estimate.CostMicroUSD, CostMicroUSD: generated.CostMicroUSD, Status: status, FinishReason: generated.FinishReason, LatencyMillis: generated.Duration.Milliseconds()})
+				usageCancel()
 			}
-			r.CostMicroUSD += generated.CostMicroUSD
-			status := "unknown"
-			if generated.CostKnown {
-				status = "settled"
-			}
-			usageCtx, usageCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-			priceVersion := estimate.PriceVersion
-			if priceVersion == "" {
-				priceVersion = "provider-reported"
-			}
-			usageErr := s.store.RecordUsage(usageCtx, questionbank.Usage{RunID: r.RunID, Question: question, Provider: "deepseek", Model: generated.Model, PricingVersion: priceVersion, InputTokens: generated.Usage.PromptTokens, CachedInputTokens: generated.Usage.CacheHitTokens, OutputTokens: generated.Usage.CompletionTokens, ReservedMicroUSD: estimate.CostMicroUSD, CostMicroUSD: generated.CostMicroUSD, Status: status, FinishReason: generated.FinishReason, LatencyMillis: generated.Duration.Milliseconds()})
-			usageCancel()
 			hold.Release()
 			if usageErr != nil {
 				r.Status = "usage_persistence_failed"

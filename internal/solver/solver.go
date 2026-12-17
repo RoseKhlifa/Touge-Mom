@@ -910,7 +910,12 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 				result.Status = "reservation_persistence_failed"
 				return result, ge
 			}
-			if billed && gen.CostKnown {
+			// A call that cannot have cost money (it never reached the
+			// service, or the service refused it) gives its reservation back
+			// and is not recorded: a wrong key or address, an empty balance
+			// or a computer offline must not use up the question's limit.
+			charged := billed && gen.Charged(ge)
+			if billed && (gen.CostKnown || !charged) {
 				result.ReservedMicroUSD -= estimate.CostMicroUSD
 				result.CostMicroUSD += gen.CostMicroUSD
 			}
@@ -919,7 +924,7 @@ func (s *Service) execute(ctx context.Context, adapter Adapter, req Request, sna
 				usageStatus = "settled"
 			}
 			var usageErr error
-			if billed {
+			if charged {
 				model := gen.Model
 				if model == "" {
 					model = estimate.Model

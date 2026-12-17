@@ -93,3 +93,42 @@ func TestSpendingLimitsStopProgrammingCallsBeforeTheyAreSent(t *testing.T) {
 		}
 	}
 }
+
+// A call the service refused (a wrong key, an empty balance) or that never
+// reached it cost nothing: it is not recorded and gives its reservation back,
+// so failures before the student fixes the key do not use up the level's
+// limit. A call that may have been charged is recorded at its reservation.
+func TestRefusedCallsDoNotUseUpTheLevelsLimit(t *testing.T) {
+	ctx := context.Background()
+	req := recoveryRequest()
+	req.MaxModelCalls, req.MaxEvaluations, req.BudgetMicroUSD = 3, 3, 1000
+	store := &fakeStore{}
+	wallet := spend.New(storeLedger{store: store})
+	wallet.SetLimits(15, 0)
+	refused := &scriptedProvider{estimateCost: 10, generate: func(context.Context, answer.Request, int) (answer.Result, error) {
+		return answer.Result{}, &answer.Error{Kind: "upstream_error", HTTPStatus: 401}
+	}}
+	for run := range 3 {
+		r, err := New(store, refused, Config{}).Run(spend.With(ctx, wallet), &fakeAdapter{snap: testSnapshot()}, req)
+		if err == nil || r.Status != "model_error" || r.ReservedMicroUSD != 0 || r.CostMicroUSD != 0 || len(store.usages) != 0 {
+			t.Fatalf("refused run %d: result=%+v usage=%+v err=%v", run, r, store.usages, err)
+		}
+	}
+	// With the key fixed the level is still open.
+	good := &scriptedProvider{estimateCost: 10, generate: func(context.Context, answer.Request, int) (answer.Result, error) {
+		return solved("good", 3), nil
+	}}
+	r, err := New(store, good, Config{}).Run(spend.With(ctx, wallet), &fakeAdapter{snap: testSnapshot()}, req)
+	if err != nil || r.Status != "selftest_passed" || len(store.usages) != 1 || store.usages[0].Status != "settled" {
+		t.Fatalf("after the key was fixed: result=%+v usage=%+v err=%v", r, store.usages, err)
+	}
+	// A call that may have been charged keeps its reservation in the ledger.
+	store = &fakeStore{}
+	unanswered := &scriptedProvider{estimateCost: 10, generate: func(context.Context, answer.Request, int) (answer.Result, error) {
+		return answer.Result{}, &answer.Error{Kind: "timeout", BilledUnknown: true}
+	}}
+	r, _ = New(store, unanswered, Config{}).Run(ctx, &fakeAdapter{snap: testSnapshot()}, req)
+	if r.ReservedMicroUSD != 10 || len(store.usages) != 1 || store.usages[0].Status != "unknown" || store.usages[0].ReservedMicroUSD != 10 {
+		t.Fatalf("possibly charged call: result=%+v usage=%+v", r, store.usages)
+	}
+}

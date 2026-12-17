@@ -145,6 +145,7 @@ export function modelTestText(result: ModelTestResult): string {
   }
   switch (result.error) {
     case 'not_configured': return '还没有填写 API key';
+    case 'model_required': return '还没选模型：在“模型服务”里点“更改…”选一个';
     case 'unauthorized': return result.listed ? 'API key 无效：检查 key 是不是这个服务的、有没有复制完整' : 'API key 无效：请检查是否复制完整，或在模型平台重新创建一个';
     case 'payment_required': return '账户余额不足：请到模型平台充值';
     case 'unsupported': return result.listed ? '这个服务没有模型列表，没法验证 key，但不影响使用' : '这个接口地址不支持查询余额，无法验证 key，但不影响使用';

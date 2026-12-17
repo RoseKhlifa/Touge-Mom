@@ -1,6 +1,7 @@
 import type { AnswerJob, Homework } from './types.js';
 import { pendingJob, serviceJob } from './jobs.js';
 import { record } from './ui.js';
+import { homeworkOpen } from './homework.js';
 
 export interface CourseWorkEvidence {
   data: Homework[];
@@ -35,11 +36,17 @@ export interface CourseWorkSummary {
   hasRequired: boolean;
 }
 
-export function summarizeCourseWork(homeworks: Homework[]): CourseWorkSummary {
+/**
+ * summarizeCourseWork counts what is left to do now. An assignment whose
+ * deadline passed while the page was open is no longer work the student can
+ * start, so it is not counted as left, though its square still shows it.
+ */
+export function summarizeCourseWork(homeworks: Homework[], now = Date.now()): CourseWorkSummary {
   const shixun = homeworks.filter(homework => homework.homeworkKind !== 'common');
   const common = homeworks.filter(homework => homework.homeworkKind === 'common');
-  const shixunPending = shixun.filter(homework => !knownRequired(homework) || homework.finishedRequiredChallengeCount! < homework.requiredChallengeCount!).length;
-  const commonPendingCount = common.filter(commonPending).length;
+  const shixunPending = shixun.filter(homework => homeworkOpen(homework, now)
+    && (!knownRequired(homework) || homework.finishedRequiredChallengeCount! < homework.requiredChallengeCount!)).length;
+  const commonPendingCount = common.filter(homework => commonPending(homework) && homeworkOpen(homework, now)).length;
   return {
     pending: shixunPending + commonPendingCount,
     shixunPending,

@@ -111,6 +111,9 @@ type Result struct {
 	Duration          time.Duration `json:"duration"`
 	CostMicroUSD      int64         `json:"cost_micro_usd"`
 	CostKnown         bool          `json:"cost_known"`
+	// Answered says that the service answered with a successful reply, which
+	// it charges for whether or not the answer is usable (see Charged).
+	Answered bool `json:"answered,omitempty"`
 }
 
 // Rates are integer micro-US dollars per million tokens. Reasoning tokens are
@@ -188,7 +191,9 @@ type ObjectiveOutputViolation struct {
 
 // Error deliberately contains no provider body, prompt, key, or request URL.
 // Generate returns any known charged usage alongside an error. BilledUnknown
-// means the caller must retain its reservation rather than assume zero cost.
+// means the service had the whole request and no usage came back, so the call
+// may have been charged: the caller keeps its reservation rather than assume
+// zero cost. Without it, an error with no usage cost nothing (dispatch.go).
 type Error struct {
 	Kind          string
 	HTTPStatus    int

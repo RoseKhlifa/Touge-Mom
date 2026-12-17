@@ -68,7 +68,7 @@ function normalizeLocalSettings(value: unknown): LocalSettings {
 function normalizeLocalModel(model: Raw): LocalModel {
   const priced = model.priced === true;
   return {
-    configured: model.configured === true, keyHint: text(model.key_hint), baseUrl: text(model.base_url), model: text(model.model),
+    configured: model.configured === true, needsModel: model.needs_model === true, keyHint: text(model.key_hint), baseUrl: text(model.base_url), model: text(model.model),
     priced, inputFen: priced ? count(model.input_fen) ?? 0 : 0, outputFen: priced ? count(model.output_fen) ?? 0 : 0,
     knownModels: Array.isArray(model.known_models) ? model.known_models.filter((name): name is string => typeof name === 'string' && name !== '') : [],
   };

@@ -218,11 +218,14 @@ func (s *Server) AutoRetryTick(ctx context.Context) int {
 	if s.jobs == nil || s.jobs.manager == nil || jobsRequireModel && !s.jobs.ModelConfigured() {
 		return 0
 	}
-	records, err := s.jobs.manager.AdminList(ctx, 200)
+	now := autoRetryNow()
+	// A plan falls due at most autoRetryDelays' longest wait after its job
+	// failed and may start up to autoRetryWindow late; every job that can
+	// still be due failed within that span.
+	records, err := s.jobs.manager.FailedSince(ctx, now.Add(-autoRetryWindow-autoRetryDelays[len(autoRetryDelays)-1]))
 	if err != nil {
 		return 0
 	}
-	now := autoRetryNow()
 	launched := 0
 	for _, record := range records {
 		if record.Status != jobs.Failed || !isRestartableRequest(record.Request) {

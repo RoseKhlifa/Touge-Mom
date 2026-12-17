@@ -74,9 +74,14 @@ func (s *wechatLoginStore) create(source string, client EducoderClient, auth wec
 	// have not yet received a cookie. Each attempt also has a fixed deadline.
 	// A transaction exists before its browser can prove anything, so one
 	// caller discarding its cookie must not be able to hold every slot and
-	// make WeChat login unavailable for the whole campus.
-	if len(s.attempts) >= wechatAttemptCapacity || live >= wechatAttemptsPerSource {
+	// make WeChat login unavailable for the whole campus: a source at its own
+	// limit is refused, and a full store makes room by ending the oldest
+	// attempt of the source holding the most.
+	if live >= wechatAttemptsPerSource {
 		return "", nil, errors.New("login transaction capacity reached")
+	}
+	if len(s.attempts) >= wechatAttemptCapacity {
+		s.evictLocked()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), wechatAttemptTTL)
 	attempt := &wechatLoginAttempt{client: client, auth: auth, source: source, status: "waiting", expires: now.Add(wechatAttemptTTL), ctx: ctx, cancel: cancel}
@@ -91,6 +96,29 @@ const (
 	wechatAttemptCapacity   = 512
 	wechatAttemptsPerSource = 64
 )
+
+// evictLocked ends the oldest attempt of the source holding the most, which
+// is the caller crowding the store and not a student waiting for one code.
+func (s *wechatLoginStore) evictLocked() {
+	held := map[string]int{}
+	top := ""
+	for _, attempt := range s.attempts {
+		held[attempt.source]++
+		if top == "" || held[attempt.source] > held[top] {
+			top = attempt.source
+		}
+	}
+	victim := ""
+	for id, attempt := range s.attempts {
+		if attempt.source == top && (victim == "" || attempt.expires.Before(s.attempts[victim].expires)) {
+			victim = id
+		}
+	}
+	if victim != "" {
+		s.attempts[victim].cancel()
+		delete(s.attempts, victim)
+	}
+}
 
 func (s *wechatLoginStore) get(id string) *wechatLoginAttempt {
 	s.mu.Lock()

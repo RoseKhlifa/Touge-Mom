@@ -118,6 +118,9 @@ func retryAfterSeconds(raw string, now time.Time) int {
 	return int((delay + time.Second - 1) / time.Second)
 }
 
+// providerHTTPError is a call the service answered with an HTTP error status.
+// A refusal (4xx, 503) generated nothing and cost nothing; another server
+// failure may have come after the answer was generated (mayHaveGenerated).
 func providerHTTPError(status int, header http.Header) *Error {
 	// HTTP 402 is a provider account/payment or quota gate. Keep it separate
 	// from transient upstream failures: retrying cannot restore provider access,
@@ -126,5 +129,5 @@ func providerHTTPError(status int, header http.Header) *Error {
 	if status == http.StatusPaymentRequired {
 		kind = "provider_payment_required"
 	}
-	return &Error{Kind: kind, HTTPStatus: status, Retryable: status == 429 || status >= 500, BilledUnknown: true, RetryAfterSeconds: retryAfterSeconds(header.Get("Retry-After"), time.Now())}
+	return &Error{Kind: kind, HTTPStatus: status, Retryable: status == 429 || status >= 500, BilledUnknown: mayHaveGenerated(status), RetryAfterSeconds: retryAfterSeconds(header.Get("Retry-After"), time.Now())}
 }

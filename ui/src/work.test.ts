@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { AnswerJob, Course, Exercise, Homework, ProgressItem } from '../../web/src/types';
-import { reasonText } from '../../web/src/progress';
+import { reasonText, stageLabel } from '../../web/src/progress';
 import {
-  attention, commonUrl, countCells, courseWork, exerciseState, exerciseUrl, homeworkPickable, homeworkView, itemReason, jobMark, levelCells, whyText,
+  attention, commonUrl, countCells, courseWork, exerciseState, exerciseUrl, homeworkPickable, homeworkView, itemReason, jobMark, jobWhy, levelCells, whyText,
 } from './work';
 
 const course: Course = { identifier: 'abc123', name: '示例课程' };
@@ -163,6 +163,21 @@ describe('whyText', () => {
     expect(whyText({ reason: 'service_followup', cause: '<b>x</b>' })).not.toContain('<b>');
     expect(whyText({})).toBe('');
     for (const reason of ['service_followup', 'needs_service', 'failed']) expect(whyText({ reason })).not.toMatch(/跟进|人工/);
+  });
+});
+
+describe('jobWhy', () => {
+  const stopped = (result: AnswerJob['result']): AnswerJob => job({ status: 'failed', phase: 'completed', result });
+  it('says why a task stopped in the same words as a level, never promising a follow-up', () => {
+    expect(jobWhy(stopped({ service_status: 'support', reason: 'platform_busy' }))).toBe(reasonText('platform_busy'));
+    expect(jobWhy(stopped({ service_status: 'support', reason: 'service_followup', cause: 'brand_new_code' }))).toBe('出错停下了（原因代码 brand_new_code），可以直接重试；还不行请到 GitHub 反馈');
+    expect(jobWhy(stopped({ service_status: 'support', reason: 'service_followup' }))).not.toMatch(/跟进|人工/);
+    expect(jobWhy(stopped({ service_status: 'support', attention: 'upstream_question_conflict' }))).toBe(reasonText('question_conflict'));
+    expect(jobWhy(stopped({ service_status: 'completed' }))).toBe('');
+    expect(jobWhy(job())).toBe('');
+  });
+  it('names the step a level is left at without promising a follow-up', () => {
+    expect(stageLabel('service_pending')).not.toMatch(/跟进|人工/);
   });
 });
 

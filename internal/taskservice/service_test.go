@@ -176,7 +176,7 @@ func TestObjectiveBudgetStopsBeforeGeneration(t *testing.T) {
 		t.Fatalf("r=%+v e=%v", r, e)
 	}
 }
-func TestObjectiveCancellationPersistsTerminalAndReservation(t *testing.T) {
+func TestObjectiveCancellationPersistsTerminalAndRecordsNoUnsentCall(t *testing.T) {
 	store := bank(t)
 	client, submits := objectiveServer(t, `"13.3"`, false)
 	entered := make(chan struct{})
@@ -189,7 +189,9 @@ func TestObjectiveCancellationPersistsTerminalAndReservation(t *testing.T) {
 	<-entered
 	cancel()
 	<-done
-	if !errors.Is(err, context.Canceled) || r == nil || r.Status != "canceled" || r.CostMicroUSD != 10 || submits.Load() != 0 {
+	// The call was canceled with no sign that the service had it, so it cost
+	// nothing and leaves no usage row (answer.Result.Charged).
+	if !errors.Is(err, context.Canceled) || r == nil || r.Status != "canceled" || r.CostMicroUSD != 0 || submits.Load() != 0 {
 		t.Fatalf("r=%+v e=%v", r, err)
 	}
 	saved, e := store.GetRun(context.Background(), r.RunID)
@@ -197,7 +199,7 @@ func TestObjectiveCancellationPersistsTerminalAndReservation(t *testing.T) {
 		t.Fatalf("persisted=%+v e=%v", saved, e)
 	}
 	usage, e := store.UsageForRun(context.Background(), r.RunID)
-	if e != nil || len(usage) != 1 || usage[0].Status != "unknown" || usage[0].ReservedMicroUSD != 10 {
+	if e != nil || len(usage) != 0 {
 		t.Fatalf("usage=%+v e=%v", usage, e)
 	}
 }

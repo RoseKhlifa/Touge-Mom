@@ -32,6 +32,19 @@ test('empty actionable catalog proves no current work, not historic grade comple
   assert.equal(source.status, 'failed'); assert.equal(source.result.completed_homeworks, 6);
 });
 
+test('work whose deadline passed while the page was open is no longer counted as left to do', () => {
+  const now = Date.parse('2026-12-20T16:00:00Z');
+  const open = { id: 9000001, name: '还能做', homeworkKind: 'shixun', status: '提交中', deadline: '2026-12-21 08:00', requiredProgressKnown: true, requiredChallengeCount: 3, finishedRequiredChallengeCount: 1 };
+  const closed = { ...open, id: 9000002, name: '刚截止', deadline: '2026-12-20 23:59' };
+  const closedByStatus = { ...open, id: 9000003, name: '老师关了', status: '已截止' };
+  const commonOpen = { id: 9000004, name: '图文还能交', homeworkKind: 'common', status: '提交中', submissionStatus: 'not_submitted', deadline: '2026-12-21 08:00' };
+  const commonClosed = { ...commonOpen, id: 9000005, name: '图文截止了', deadline: '2026-12-20 12:00' };
+  const summary = summarizeCourseWork([open, closed, closedByStatus, commonOpen, commonClosed], now);
+  assert.equal(summary.shixunPending, 1); assert.equal(summary.commonPending, 1); assert.equal(summary.pending, 2);
+  assert.equal(summarizeCourseWork([closed, closedByStatus], now).pending, 0);
+  assert.equal(summarizeCourseWork([{ ...open, deadline: undefined }], now).shixunPending, 1, 'undated work stays open');
+});
+
 test('stale or failed refresh retains history classification but cannot authorize scheduling', () => {
   for (const extra of [{ stale: true }, { sync: 'loading' }, { sync: 'error' }]) {
     const source = job();

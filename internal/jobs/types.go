@@ -138,8 +138,9 @@ type Config struct {
 	// CollectionWorkers is a separate read-only lane. Long scans do not consume
 	// answer workers or their per-account execution allowance.
 	CollectionWorkers int
-	QueueSize         int
-	PerOwnerPending   int
+	// QueueSize bounds the jobs waiting in each lane.
+	QueueSize       int
+	PerOwnerPending int
 	// PerOwnerRunning limits simultaneous answer executions for one account.
 	// A value of one serializes answers; collections have their separate lane.
 	// Web deployments can raise it for independent homework targets.

@@ -4,7 +4,7 @@ import { ApiRequestError } from '../../../web/src/api';
 import { modelTestText } from '../../../web/src/local';
 import type { LocalAccount, User } from '../../../web/src/types';
 import { api } from '../api';
-import { courseCache, finishFirstRun, forgetAccount, mustSignIn, openHelp, refreshLocal, resumeUnreachable, retryResume, saveLocal, signedIn, signInAgainText, testModel } from '../actions';
+import { finishFirstRun, forgetAccount, mustSignIn, openHelp, refreshLocal, resumeUnreachable, retryResume, saveLocal, signedIn, signInAgainText, testModel } from '../actions';
 import { accountLine, balanceText, initial } from '../format';
 import { Icon } from '../icons';
 import { loginErrorText, smsErrorText, wechatLogin, type LoginMode, type WechatStatus } from '../login';
@@ -195,7 +195,7 @@ function LoginCard() {
   // A WeChat sign-in tells the client, with each poll, whether to sign in by itself next time.
   useEffect(() => { wechatLogin.choice = canKeep ? { rememberPassword: false, auto } : undefined; }, [auto, canKeep]);
 
-  const onUser = useRef((user: User) => { courseCache.clear(); signedIn(user); }).current;
+  const onUser = useRef((user: User) => signedIn(user)).current;
   // The account chosen has its password remembered: the password box shows it
   // filled in, and signing in takes what is kept for the account.
   const filled = mode === 'password' && picked !== undefined && picked.password && !password && !wiped && account.trim() === picked.account;

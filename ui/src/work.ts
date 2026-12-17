@@ -3,7 +3,7 @@
 import type { AnswerJob, Course, Exercise, Homework, ProgressItem } from '../../web/src/types';
 import { jobHomeworks, partitionServiceJobs, pendingJob, serviceJob, serviceStatus } from '../../web/src/jobs';
 import { knownReasonText, progressTone } from '../../web/src/progress';
-import { deadlineAt, homeworkComplete, pastDeadline } from './format';
+import { deadlineAt, homeworkComplete, homeworkOpen } from '../../web/src/homework';
 
 export type MarkState = 'ok' | 'now' | 'warn' | 'todo' | 'past';
 export type CellState = 'ok' | 'now' | 'warn' | '';
@@ -23,6 +23,18 @@ export function whyText(item?: Pick<ProgressItem, 'reason' | 'cause'>): string {
   if (known) return known;
   const code = item.cause && /^[a-z][a-z0-9_]{0,63}$/.test(item.cause) ? `（原因代码 ${item.cause}）` : '';
   return `出错停下了${code}，可以直接重试；还不行请到 GitHub 反馈`;
+}
+
+/**
+ * jobWhy is the line under a stopped task: why it stopped, in whyText's
+ * words, so an unnamed reason gives its code instead of promising a follow-up
+ * no one makes. A question conflict says what to wait for.
+ */
+export function jobWhy(job: AnswerJob): string {
+  if (pendingJob(job)) return '';
+  const result = job.result ?? {};
+  if (serviceStatus(job) === 'support' && result.attention === 'upstream_question_conflict') return knownReasonText('question_conflict');
+  return whyText({ reason: typeof result.reason === 'string' ? result.reason : '', cause: typeof result.cause === 'string' ? result.cause : '' });
 }
 
 /** The tasks on the page now: under way or waiting for the student; the rest is history. */
@@ -74,9 +86,7 @@ export function attention(jobs: AnswerJob[], course: string): Map<string, string
 export const attentionFor = (marks: Map<string, string>, homework: Homework): string =>
   marks.get(`id:${homework.id}`) ?? marks.get(`title:${homework.name.trim()}`) ?? '';
 
-/** Open: not past its deadline and not waiting to be published. */
-export const homeworkOpen = (homework: Homework): boolean =>
-  !pastDeadline(homework) && !/未发布|未开始/.test(homework.status);
+export { homeworkOpen };
 
 /** Whether one assignment can be started on its own (the server checks again). */
 export function homeworkPickable(course: Course, homework: Homework): boolean {

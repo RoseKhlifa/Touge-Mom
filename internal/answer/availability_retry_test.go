@@ -116,7 +116,7 @@ func TestAllProviderShapesCaptureOnlyBoundedRetryAfter(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			err := tc.call()
 			var e *Error
-			if !errors.As(err, &e) || e.RetryAfterSeconds != 60 || !e.BilledUnknown || !IsAvailabilityError(err) || strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "999999") {
+			if !errors.As(err, &e) || e.RetryAfterSeconds != 60 || e.BilledUnknown || !IsAvailabilityError(err) || strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "999999") {
 				t.Fatalf("provider metadata was missing or unsanitized: %+v", err)
 			}
 		})

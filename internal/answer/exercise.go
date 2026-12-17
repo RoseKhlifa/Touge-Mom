@@ -56,6 +56,8 @@ type ExerciseResult struct {
 	Duration          time.Duration     `json:"duration"`
 	CostMicroUSD      int64             `json:"cost_micro_usd"`
 	CostKnown         bool              `json:"cost_known"`
+	// Answered: see Result.Answered.
+	Answered bool `json:"answered,omitempty"`
 }
 type ExerciseProvider interface {
 	EstimateExercise(ExerciseRequest) (Estimate, error)
@@ -265,18 +267,19 @@ func (d *DeepSeek) GenerateExercise(ctx context.Context, req ExerciseRequest) (E
 	}
 	h.Header.Set("Authorization", "Bearer "+d.apiKey)
 	h.Header.Set("Content-Type", "application/json")
-	resp, err := d.client.Do(h)
+	resp, sent, err := sendTracked(d.client, h)
 	if err != nil {
-		return r, providerNetworkError(callCtx, err, true)
+		return r, providerNetworkError(callCtx, err, sent)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return r, &Error{Kind: "response_read_failed", HTTPStatus: resp.StatusCode, BilledUnknown: true}
+		return r, replyFailure("response_read_failed", resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return r, providerHTTPError(resp.StatusCode, resp.Header)
 	}
+	r.Answered = true
 	var decoded chatResponse
 	if json.Unmarshal(raw, &decoded) != nil {
 		return r, &Error{Kind: "invalid_provider_response", BilledUnknown: true}

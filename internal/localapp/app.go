@@ -530,6 +530,13 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		next.Model = value
 	}
+	// A change of service or model must leave one the service can answer.
+	// Settings that already lacked it (from an earlier version) can still
+	// be changed in other ways; the page asks for the model.
+	if (input.ModelBaseURL != nil || input.Model != nil) && !modelChosen(next) {
+		writeError(w, http.StatusBadRequest, "MODEL_REQUIRED", modelNameMessage)
+		return
+	}
 	for _, price := range []struct {
 		value *int64
 		field *int64
@@ -697,10 +704,14 @@ type balanceAmount struct {
 // listing the service's models, which should have it.
 func (a *App) testModel(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
-	key, base, model := a.modelKey, a.settings.ModelBaseURL, a.settings.Model
+	key, base, model, chosen := a.modelKey, a.settings.ModelBaseURL, a.settings.Model, modelChosen(a.settings)
 	a.mu.Unlock()
 	if key == "" {
 		writeJSON(w, http.StatusOK, modelTestResult{Error: "not_configured"})
+		return
+	}
+	if !chosen {
+		writeJSON(w, http.StatusOK, modelTestResult{Error: "model_required"})
 		return
 	}
 	if model != "" && !answer.DeepSeekModel(model) {

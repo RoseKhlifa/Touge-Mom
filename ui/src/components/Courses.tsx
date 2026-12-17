@@ -52,10 +52,13 @@ export function CourseRail() {
   const needle = search.trim().toLowerCase();
   const shown = courses.filter(course => !needle || course.name.toLowerCase().includes(needle));
   const running = anyRunning(jobs);
-  const right = (count: number, ready: boolean, failedRead: boolean, done: boolean) => {
+  // The seal says every listed assignment is done; work that closed before
+  // it was finished is said as it is.
+  const right = (count: number, ready: boolean, failedRead: boolean, total: number, done: number) => {
     if (!ready) return failedRead ? <span>没同步上</span> : <Spinner />;
     if (count) return <>还差 <b className="num">{count}</b> 份</>;
-    return done ? <span className="seal sm">完成</span> : <span>没有未完成作业</span>;
+    if (!total) return <span>没有未完成作业</span>;
+    return done < total ? <span>剩下的已截止</span> : <span className="seal sm">完成</span>;
   };
   return (
     <aside className="rail" aria-label="课程列表">
@@ -72,7 +75,7 @@ export function CourseRail() {
       <div className="rail-list">
         <button type="button" className={`ri all${selected === 'all' ? ' is-on' : ''}`} onClick={() => selectCourse('all')}>
           <span className="ri-t">全部课程</span>
-          <span className="ri-r">{courses.length ? right(left, known || left > 0, false, all.some(item => item.shixun.length > 0)) : null}</span>
+          <span className="ri-r">{courses.length ? right(left, known || left > 0, false, all.reduce((sum, item) => sum + item.shixun.length, 0), all.reduce((sum, item) => sum + item.done, 0)) : null}</span>
           <span className="ri-m">{running ? '正在做作业' : !courses.length ? (coursesState === 'error' ? '课程没同步上' : '正在读课程…') : left ? '没做完的按截止时间排' : known ? '全部做完了' : '正在读每门课的作业…'}</span>
         </button>
         <div className="rl-sec"><span>我的课程</span><span className="num">{courses.length || ''}</span></div>
@@ -82,7 +85,7 @@ export function CourseRail() {
           return (
             <button type="button" key={course.identifier} className={`ri${selected === course.identifier ? ' is-on' : ''}`} onClick={() => selectCourse(course.identifier)}>
               <span className="ri-t">{course.name}</span>
-              <span className="ri-r">{right(item.todo.length, item.ready, Boolean(failed[`homeworks:${course.identifier}`]), item.shixun.length > 0)}</span>
+              <span className="ri-r">{right(item.todo.length, item.ready, Boolean(failed[`homeworks:${course.identifier}`]), item.shixun.length, item.done)}</span>
               <span className="ri-m">{meta || ' '}</span>
               <Squares course={course} work={item} />
             </button>
@@ -96,12 +99,12 @@ export function CourseRail() {
 }
 
 function KeyNote() {
-  const missing = useApp(state => Boolean(state.local && !state.local.model.configured));
+  const { missing, needsModel } = useApp(useShallow(state => ({ missing: Boolean(state.local && !state.local.model.configured), needsModel: Boolean(state.local?.model.needsModel) })));
   if (!missing) return null;
   return (
     <div className="snote">
       <Icon name="bang" />
-      <span className="grow">还没设置模型 key：云端题库里有答案的关照常做，题库里没有的关会等你设置。</span>
+      <span className="grow">{needsModel ? '模型服务还没选模型' : '还没设置模型 key'}：云端题库里有答案的关照常做，题库里没有的关会等你设置。</span>
       <button type="button" className="btn sm ghost" onClick={() => openHelp('source')}>答案从哪来</button>
       <button type="button" className="btn sm" onClick={() => openSettings('model')}>去设置</button>
     </div>
@@ -171,6 +174,7 @@ export function Overview() {
   const running = anyRunning(jobs);
   const nearest = todo.find(item => item.homework.deadline)?.homework;
   const total = work.reduce((sum, item) => sum + item.work.shixun.length, 0);
+  const done = work.reduce((sum, item) => sum + item.work.done, 0);
   const act = running
     ? <button type="button" className="btn" onClick={() => { selectTask(running.id); setTab('progress'); }}><Icon name="tasks" />看进度</button>
     : todo.length || !known
@@ -201,8 +205,8 @@ export function Overview() {
         ) : known && courses.length ? (
           <div className="sheet">
             <div className="empty">
-              <span className="seal">全部<br />完成</span>
-              <p><b>{total ? `${total} 份作业都做完了。` : '现在没有要做的作业。'}</b><br />老师发了新作业，点一下“重新同步”，再点“完成全部作业”就行。</p>
+              {done === total ? <span className="seal">全部<br />完成</span> : null}
+              <p><b>{!total ? '现在没有要做的作业。' : done === total ? `${total} 份作业都做完了。` : '能做的都做完了，没做完的已经截止。'}</b><br />老师发了新作业，点一下“重新同步”，再点“完成全部作业”就行。</p>
             </div>
           </div>
         ) : (
@@ -232,7 +236,7 @@ export function CourseView({ course }: { course: Course }) {
   if (inRun) act = <><span className="tag warn">正在做</span><button type="button" className="btn" onClick={() => { selectTask(inRun.id); setTab('progress'); }}><Icon name="tasks" />看进度</button></>;
   else if (chosen.length) act = <><button type="button" className="btn ghost" onClick={clearPicks}>清除</button><button type="button" className="btn red" disabled={creating} onClick={() => askStartPicked(course)}><Icon name="play" />只做选中的 {chosen.length} 份</button></>;
   else if (left || !work.ready) act = <button type="button" className="btn red" disabled={creating || course.ended} onClick={() => askStartCourse(course)}><Icon name="play" />完成这门课的作业</button>;
-  else act = work.shixun.length ? <span className="seal sm">完成</span> : null;
+  else act = work.shixun.length && work.done === work.shixun.length ? <span className="seal sm">完成</span> : null;
   const meta = [course.teacherName, course.studentCount !== undefined ? `${course.studentCount} 人` : '', course.ended ? '已结课' : ''].filter(Boolean).join(' · ');
   const tabs: [CourseTab, string, number | null][] = [
     ['lab', '课程实验', homeworks ? work.shixun.length : null],
@@ -264,7 +268,7 @@ export function CourseView({ course }: { course: Course }) {
           <h2 className="mh-t">{course.name}</h2>
           <p className="mh-m">
             {meta ? `${meta} · ` : ''}
-            {!work.ready ? '正在读作业…' : left ? <>还差 <span className="hl num">{left} 份</span></> : work.shixun.length ? '课程实验都做完了' : '没有课程实验'}
+            {!work.ready ? '正在读作业…' : left ? <>还差 <span className="hl num">{left} 份</span></> : !work.shixun.length ? '没有课程实验' : work.done < work.shixun.length ? '剩下的已截止' : '课程实验都做完了'}
           </p>
         </div>
         <div className="mh-act">

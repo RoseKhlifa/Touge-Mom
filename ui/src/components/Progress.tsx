@@ -1,13 +1,13 @@
 import { useEffect } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { autoRetryNotice, canCancelJob, canRetryJob, currentStage, jobHomeworks, jobProgress, jobTitle, pendingJob, serviceJob, serviceReason, serviceStatus } from '../../../web/src/jobs';
+import { autoRetryNotice, canCancelJob, canRetryJob, currentStage, jobHomeworks, jobProgress, jobTitle, pendingJob, serviceJob, serviceStatus } from '../../../web/src/jobs';
 import type { AnswerJob, Course } from '../../../web/src/types';
 import { askStop, openExternal, openSettings, retry, selectTask, setTab, watchJob } from '../actions';
 import { clockOf, dayOf, secondsSince, stopwatch } from '../format';
 import { useNow } from '../hooks';
 import { Icon } from '../icons';
 import { useApp } from '../store';
-import { courseUrl, itemMark, itemReason, jobMark, levelCells } from '../work';
+import { courseUrl, itemMark, itemReason, jobMark, jobWhy, levelCells } from '../work';
 import { Legend, LevelCells, Mark, Spinner } from './bits';
 
 /** The tasks the progress page lists, newest first; collection runs are not tasks. */
@@ -106,8 +106,8 @@ function Actions({ job, courses }: { job: AnswerJob; courses: Course[] }) {
 }
 
 export function TaskView() {
-  const { jobs, taskSel, courses, detail, missingKey } = useApp(useShallow(state => ({
-    jobs: state.jobs, taskSel: state.taskSel, courses: state.courses, detail: state.jobDetail, missingKey: Boolean(state.local && !state.local.model.configured),
+  const { jobs, taskSel, courses, detail, missingKey, needsModel } = useApp(useShallow(state => ({
+    jobs: state.jobs, taskSel: state.taskSel, courses: state.courses, detail: state.jobDetail, missingKey: Boolean(state.local && !state.local.model.configured), needsModel: Boolean(state.local?.model.needsModel),
   })));
   const listed = shownJob(jobs, taskSel);
   const id = listed?.id ?? '';
@@ -132,7 +132,7 @@ export function TaskView() {
     elapsed >= 1 ? `${active ? '已用' : '用时'} ${stopwatch(elapsed)}` : '',
     total ? `${done} / ${total} 关` : '',
   ].filter(Boolean).join(' · ');
-  const reason = active ? '' : serviceReason(job);
+  const reason = active ? '' : jobWhy(job);
   const retryAt = autoRetryNotice(job);
   const progress = job.progress ?? {};
   const stage = currentStage(job);
@@ -148,7 +148,7 @@ export function TaskView() {
       </div>
       <div className="mb">
         {active && missingKey ? (
-          <div className="snote"><Icon name="bang" /><span className="grow">还没设置模型 key：题库里没有答案的关会先等着。</span><button type="button" className="btn sm" onClick={() => openSettings('model')}>去设置</button></div>
+          <div className="snote"><Icon name="bang" /><span className="grow">{needsModel ? '模型服务还没选模型' : '还没设置模型 key'}：题库里没有答案的关会先等着。</span><button type="button" className="btn sm" onClick={() => openSettings('model')}>去设置</button></div>
         ) : null}
         {active ? (
           <div className="live">

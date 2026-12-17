@@ -42,8 +42,10 @@ export function Flyout() {
     if (!local.model.configured) {
       return (
         <div className="fly" ref={box} role="dialog" aria-label="模型" style={place}>
-          <div className="fly-h"><span className="mk warn"><Icon name="bang" /></span>还没设置模型</div>
-          <p className="fly-p">做题先查云端题库，题库里有答案的关照常做；没有答案的关，要用你自己的模型 key 请 AI 来做。推荐 DeepSeek。</p>
+          <div className="fly-h"><span className="mk warn"><Icon name="bang" /></span>{local.model.needsModel ? '还没选模型' : '还没设置模型'}</div>
+          <p className="fly-p">{local.model.needsModel
+            ? `${providerName(local.model.baseUrl)} 要选一个模型才能用。选好以前，题库里有答案的关照常做，没有答案的关先等着。`
+            : '做题先查云端题库，题库里有答案的关照常做；没有答案的关，要用你自己的模型 key 请 AI 来做。推荐 DeepSeek。'}</p>
           <div className="fly-foot">
             <button type="button" className="btn sm ghost" onClick={close(() => openHelp('source'))}>答案从哪来</button>
             <button type="button" className="btn sm" onClick={close(() => openHelp('key'))}>怎么申请</button>

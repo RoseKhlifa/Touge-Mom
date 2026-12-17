@@ -304,22 +304,28 @@ func (s *Service) runExercise(ctx context.Context, client exerciseProtocol, req 
 		if generated.Model == "" {
 			generated.Model = profile.Model
 		}
+		// A call that cannot have cost money gives its reservation back and is
+		// not recorded; see the programming solver.
+		charged := generated.Charged(modelErr)
 		cost := generated.CostMicroUSD
 		usageStatus := "settled"
-		if generated.CostKnown {
+		if generated.CostKnown || !charged {
 			r.ReservedMicroUSD -= estimate.CostMicroUSD
 			r.CostMicroUSD += cost
 		} else {
 			usageStatus = "unknown"
 			cost = 0
 		}
-		version := estimate.PriceVersion
-		if version == "" {
-			version = "provider-reported"
+		var usageErr error
+		if charged {
+			version := estimate.PriceVersion
+			if version == "" {
+				version = "provider-reported"
+			}
+			durable, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			usageErr = s.store.RecordUsage(durable, questionbank.Usage{RunID: r.RunID, Question: question, Provider: "deepseek", Model: generated.Model, PricingVersion: version, InputTokens: generated.Usage.PromptTokens, CachedInputTokens: generated.Usage.CacheHitTokens, OutputTokens: generated.Usage.CompletionTokens, ReservedMicroUSD: estimate.CostMicroUSD, CostMicroUSD: cost, Status: usageStatus, FinishReason: generated.FinishReason, LatencyMillis: generated.Duration.Milliseconds()})
+			cancel()
 		}
-		durable, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-		usageErr := s.store.RecordUsage(durable, questionbank.Usage{RunID: r.RunID, Question: question, Provider: "deepseek", Model: generated.Model, PricingVersion: version, InputTokens: generated.Usage.PromptTokens, CachedInputTokens: generated.Usage.CacheHitTokens, OutputTokens: generated.Usage.CompletionTokens, ReservedMicroUSD: estimate.CostMicroUSD, CostMicroUSD: cost, Status: usageStatus, FinishReason: generated.FinishReason, LatencyMillis: generated.Duration.Milliseconds()})
-		cancel()
 		hold.Release()
 		if usageErr != nil {
 			r.Status = "usage_persistence_failed"

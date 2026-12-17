@@ -1,6 +1,7 @@
 package web
 
 import (
+	"container/list"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -71,56 +72,89 @@ func principalDTO(user Principal) map[string]any {
 	return map[string]any{"id": user.ID, "tenant_id": user.TenantID, "role": user.Role, "status": user.Status}
 }
 
+// loginLimit is one key's window: when it began and how much of its budget
+// the key has used since.
 type loginLimit struct {
+	key   string
 	start time.Time
 	count int
 }
+
+// loginLimiter counts sign-in attempts per key (a network, an account, a
+// phone) in fixed five-minute windows. It holds at most loginLimiterKeys
+// windows, ordered by when they began: a full table forgets the oldest to
+// make room, so a caller cycling through fresh addresses can only shorten the
+// memory of old windows, never lock everyone else out, which a table that
+// refused new keys when full let a handful of addresses do for the whole site.
 type loginLimiter struct {
 	mu    sync.Mutex
-	items map[string]loginLimit
+	items map[string]*list.Element // of *loginLimit
+	order *list.List               // windows, oldest first
 	now   func() time.Time
 }
 
+const (
+	loginLimitWindow = 5 * time.Minute
+	loginLimiterKeys = 10000
+)
+
 func newLoginLimiter() *loginLimiter {
-	return &loginLimiter{items: make(map[string]loginLimit), now: time.Now}
+	return &loginLimiter{items: make(map[string]*list.Element), order: list.New(), now: time.Now}
 }
+
+// allow counts one attempt for key and reports whether it is within max for
+// the current window.
 func (l *loginLimiter) allow(key string, max int) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	now := l.now()
-	window := 5 * time.Minute
-	for key, value := range l.items {
-		if now.Sub(value.start) >= window {
-			delete(l.items, key)
-		}
-	}
-	value, ok := l.items[key]
-	if !ok {
-		if len(l.items) >= 10000 {
-			return false
-		}
-		value = loginLimit{start: now}
-	}
+	value := l.window(key, l.now())
 	if value.count >= max {
 		return false
 	}
 	value.count++
-	l.items[key] = value
 	return true
 }
+
+// allowAfter reports whether interval has passed since key was last allowed,
+// and starts a new interval if so. interval is at most loginLimitWindow.
 func (l *loginLimiter) allowAfter(key string, interval time.Duration) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	if value, ok := l.items[key]; ok && now.Sub(value.start) < interval {
+	value := l.window(key, now)
+	if value.count > 0 && now.Sub(value.start) < interval {
 		return false
 	}
-	if len(l.items) >= 10000 {
-		return false
-	}
-	l.items[key] = loginLimit{start: now, count: 1}
+	value.start, value.count = now, 1
+	l.order.MoveToBack(l.items[key])
 	return true
 }
+
+// window returns key's current window, after dropping the windows that have
+// ended; a key without one gets a new, empty window, the oldest giving way
+// when the table is full.
+func (l *loginLimiter) window(key string, now time.Time) *loginLimit {
+	for front := l.order.Front(); front != nil; front = l.order.Front() {
+		value := front.Value.(*loginLimit)
+		if now.Sub(value.start) < loginLimitWindow {
+			break
+		}
+		delete(l.items, value.key)
+		l.order.Remove(front)
+	}
+	if element, ok := l.items[key]; ok {
+		return element.Value.(*loginLimit)
+	}
+	if l.order.Len() >= loginLimiterKeys {
+		oldest := l.order.Front()
+		delete(l.items, oldest.Value.(*loginLimit).key)
+		l.order.Remove(oldest)
+	}
+	value := &loginLimit{key: key, start: now}
+	l.items[key] = l.order.PushBack(value)
+	return value
+}
+
 func loginAccountKey(value string) string {
 	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(value))))
 	return "account:" + hex.EncodeToString(sum[:])
@@ -136,8 +170,25 @@ func (s *Server) trustedProxy(value string) bool {
 // an outage for everyone else, so a forwarded address is believed when - and
 // only when - the peer is a trusted proxy. A direct caller's headers are
 // ignored, so nobody can choose their own bucket.
+//
+// It is the network a sign-in comes from: the client's IPv4 address,
+// or the /64 its IPv6 address is in. One home or phone connection gets a
+// whole /64, so counting single IPv6 addresses would give one computer an
+// endless supply of fresh budgets.
 func (s *Server) loginSource(r *http.Request) string {
-	return clientaddr.Resolve(r, s.config.TrustedProxies)
+	return sourceNetwork(clientaddr.Resolve(r, s.config.TrustedProxies))
+}
+
+func sourceNetwork(address string) string {
+	addr, err := netip.ParseAddr(address)
+	if err != nil || addr.Is4() {
+		return address
+	}
+	prefix, err := addr.Prefix(64)
+	if err != nil {
+		return address
+	}
+	return prefix.String()
 }
 
 func (s *Server) loginRateError(w http.ResponseWriter, requestID string) {

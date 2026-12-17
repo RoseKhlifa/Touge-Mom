@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"fmt"
 	"context"
 	"path/filepath"
 	"sync/atomic"
@@ -142,5 +143,64 @@ func TestCollectionLaneConfigRemainsBounded(t *testing.T) {
 		if _, err := (Config{Path: "unused", CollectionWorkers: workers}).defaults(); err == nil {
 			t.Fatalf("unbounded collection workers accepted: %d", workers)
 		}
+	}
+}
+
+// Each lane has its own share of the queue: scans filling theirs leave answer
+// jobs admitted, and the reverse.
+func TestLanesHaveTheirOwnQueueShare(t *testing.T) {
+	m := testManager(t, Config{Workers: 1, CollectionWorkers: 1, QueueSize: 2, PerOwnerPending: 8, PerOwnerRunning: 1})
+	gate := make(chan struct{})
+	defer close(gate)
+	started := make(chan struct{}, 8)
+	block := func(ctx context.Context, _ Request, _ func(Event)) (Outcome, error) {
+		started <- struct{}{}
+		select {
+		case <-gate:
+			return Outcome{Status: Succeeded}, nil
+		case <-ctx.Done():
+			return Outcome{}, ctx.Err()
+		}
+	}
+	scan := Request{Mode: "collect_verified"}
+	// One scan runs, two wait: the collection lane's share is full.
+	submit(t, m, "a", scan, block)
+	receive(t, started)
+	submit(t, m, "b", scan, block)
+	submit(t, m, "c", scan, block)
+	if _, _, err := m.Submit(context.Background(), "d", scan, block); !IsCode(err, "queue_full") {
+		t.Fatalf("a fourth scan was admitted past the lane's share: %v", err)
+	}
+	// Answer jobs still get in, up to their own share: one runs, two wait.
+	submit(t, m, "e", request("one"), block)
+	receive(t, started)
+	submit(t, m, "e", request("two"), block)
+	submit(t, m, "e", request("three"), block)
+	if _, _, err := m.Submit(context.Background(), "e", request("four"), block); !IsCode(err, "queue_full") {
+		t.Fatalf("answers were admitted past their lane's share: %v", err)
+	}
+}
+
+// FailedSince finds a failed job however many newer jobs follow it, and only
+// failed jobs that ended at or after the given time.
+func TestFailedSinceFindsOlderFailures(t *testing.T) {
+	m := testManager(t, Config{Workers: 4, QueueSize: 512, PerOwnerPending: 512, PerOwnerRunning: 4})
+	start := time.Now()
+	failed := submit(t, m, "a", request("failed"), func(context.Context, Request, func(Event)) (Outcome, error) {
+		return Outcome{Status: Failed, ErrorCode: "x"}, nil
+	})
+	waitJob(t, m, "a", failed.ID, Failed)
+	for i := 0; i < 300; i++ {
+		job := submit(t, m, "b", Request{Mode: "collect_verified", IdempotencyKey: fmt.Sprint("scan-", i)}, func(context.Context, Request, func(Event)) (Outcome, error) {
+			return Outcome{Status: Succeeded}, nil
+		})
+		waitJob(t, m, "b", job.ID, Succeeded)
+	}
+	got, err := m.FailedSince(context.Background(), start)
+	if err != nil || len(got) != 1 || got[0].ID != failed.ID || got[0].OwnerID != "a" {
+		t.Fatalf("FailedSince = %+v, %v", got, err)
+	}
+	if later, err := m.FailedSince(context.Background(), time.Now().Add(time.Second)); err != nil || len(later) != 0 {
+		t.Fatalf("FailedSince after the failure = %+v, %v", later, err)
 	}
 }

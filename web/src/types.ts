@@ -256,6 +256,8 @@ export interface JobResult extends Record<string, unknown> {
   service_status?: string;
   attention?: string;
   reason?: string;
+  /** The code behind a generic reason, published by the desktop client only. */
+  cause?: string;
   auto_retry?: AutoRetry;
   total_homeworks?: number;
   completed_homeworks?: number;
@@ -362,7 +364,13 @@ export interface LocalSettings {
 }
 /** The model service the desktop client calls: its address, key and model. */
 export interface LocalModel {
+  /** Work can use the model: a key is saved and the service has a model to use. */
   configured: boolean;
+  /**
+   * A service other than DeepSeek's was saved, by an earlier version,
+   * without a model: the key cannot be used until one is chosen.
+   */
+  needsModel: boolean;
   keyHint: string;
   /** The service's address; empty is DeepSeek's (api.deepseek.com). */
   baseUrl: string;
@@ -508,7 +516,7 @@ export interface LocalSettingsUpdate {
 }
 export interface ModelTestResult {
   ok: boolean;
-  /** not_configured, unauthorized, payment_required, unsupported or network. */
+  /** not_configured, model_required, unauthorized, payment_required, unsupported or network. */
   error: string;
   balances: { currency: string; total: string }[];
   /**

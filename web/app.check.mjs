@@ -327,6 +327,28 @@ await test('consumer course service and administrator boundary',async t=>{
     assert.equal(page.requests.filter(item=>item.options.method==='POST').length,1);
     pending.resolve(ok(job({id:'accepted-child',status:'queued'})));await settle();
   });
+  await t.test('a refused start says why, stays on the courses and reuses the key for a retry', async () => {
+    let answer=()=>failure(429,'ACCOUNT_JOB_LIMIT','本账号待处理任务已达上限，请等待或取消已有任务');
+    const page=await app({'/api/jobs':options=>options.method==='POST'?answer():ok({jobs:[]})});
+    page.get('[data-action="start-all"]').dispatch('click');page.get('[data-action="modal-confirm"]').dispatch('click');await settle();
+    assert.match(page.html(),/没能开始：本账号待处理任务已达上限/);assert.doesNotMatch(page.html(),/无需重复提交|正在核对/);
+    assert.match(page.html(),/data-action="start-all"/);
+    answer=()=>new Promise(()=>{});
+    page.get('[data-action="start-all"]').dispatch('click');page.get('[data-action="modal-confirm"]').dispatch('click');await settle();
+    const posts=page.requests.filter(item=>item.url==='/api/jobs'&&item.options.method==='POST').map(item=>JSON.parse(item.options.body).idempotency_key);
+    assert.equal(posts.length,2);assert.notEqual(posts[0],posts[1],'a refused request settles its key');
+  });
+  await t.test('a start whose reply was lost keeps its key for the next press', async () => {
+    let answer=()=>Promise.reject(new TypeError('network'));
+    const page=await app({'/api/jobs':options=>options.method==='POST'?answer():ok({jobs:[]})});
+    page.get('[data-action="start-all"]').dispatch('click');page.get('[data-action="modal-confirm"]').dispatch('click');await settle();
+    assert.match(page.html(),/再点一次开始不会重复做/);
+    page.get('[data-nav="courses"]').dispatch('click');await settle();
+    answer=()=>new Promise(()=>{});
+    page.get('[data-action="start-all"]').dispatch('click');page.get('[data-action="modal-confirm"]').dispatch('click');await settle();
+    const posts=page.requests.filter(item=>item.url==='/api/jobs'&&item.options.method==='POST').map(item=>JSON.parse(item.options.body).idempotency_key);
+    assert.equal(posts.length,2);assert.equal(posts[0],posts[1],'an unanswered request keeps its key');
+  });
   await t.test('retry keeps the original server scope, guards duplicate clicks and moves the old attempt into history', async () => {
     const source=job({id:'retry-source',status:'support',can_retry:true,can_cancel:false,result:{service_status:'support',total_homeworks:2,completed_homeworks:1}});
     const child=job({id:'retry-child',status:'queued',can_retry:false,can_cancel:true,created_at:'2026-11-02T12:00:00Z'}), pending=deferred();
@@ -1331,7 +1353,7 @@ await test('consumer course service and administrator boundary',async t=>{
   await t.test('common homework stays visible as a separate pending tab without automatic actions', async () => {
     const page = await app({'/api/courses/COURSE_A/homeworks': () => ok([
       { id: 1, name: '实验已完成', homeworkKind: 'shixun', requiredProgressKnown: true, requiredChallengeCount: 1, finishedRequiredChallengeCount: 1 },
-      { id: 9000001, name: '图文作业', homeworkKind: 'common', automaticSupported: false, submissionStatus: 'not_submitted', status: ['提交中'], deadline: '2026-11-11T00:00:00Z' },
+      { id: 9000001, name: '图文作业', homeworkKind: 'common', automaticSupported: false, submissionStatus: 'not_submitted', status: ['提交中'], deadline: '2099-11-11T00:00:00Z' },
     ])});
     const row = page.html().match(/data-course-row="COURSE_A"[\s\S]*?<\/article>/)?.[0] || '';
     assert.match(row, /data-pending="0"/); assert.match(row, /data-common="1"/); assert.match(row, /data-common="1"/); assert.doesNotMatch(row, /暂无待办|已完成/);
@@ -1820,6 +1842,19 @@ await test('consumer course service and administrator boundary',async t=>{
     assert.match(doneCard, /全部完成 · 1 份/);
     assert.doesNotMatch(openCard, /seal/);
     assert.match(openCard, /还差 1 份/);
+  });
+  await t.test('a course whose unfinished work has closed is neither left to do nor sealed', async () => {
+    const full = { id: 1, name: '已完成', requiredProgressKnown: true, requiredChallengeCount: 2, finishedRequiredChallengeCount: 2 };
+    const closed = { id: 2, name: '截止了', requiredProgressKnown: true, requiredChallengeCount: 2, finishedRequiredChallengeCount: 1, deadline: '2020-01-01 10:00' };
+    const page = await app({ '/api/courses/COURSE_A/homeworks': () => ok([full, closed]), '/api/courses/COURSE_B/homeworks': () => ok([]) });
+    const card = page.html().match(/data-course-row="COURSE_A"[\s\S]*?<\/article>/)?.[0] || '';
+    assert.match(card, /data-pending="0"/);
+    assert.doesNotMatch(card, /class="seal"|还差|全部完成/);
+    assert.match(card, /剩下的已截止 · 1 \/ 2 份/);
+    assert.ok('disabled' in page.get('[data-select-course="COURSE_A"]').attributes, 'nothing left to start');
+    page.get('[data-course-detail="COURSE_A"]').dispatch('click'); await settle();
+    const sheet = page.html().slice(page.html().indexOf('role="dialog"'));
+    assert.match(sheet, /剩下的作业已截止/); assert.doesNotMatch(sheet, /data-course-start=|都完成了/);
   });
   await t.test('the login page shows the password only while the reader asks, and never serializes it', async () => {
     const page = await app({ '/api/auth/me': () => failure(401, 'AUTH_REQUIRED', '请先登录'), '/api/auth/login': () => failure(401, 'AUTH_FAILED', 'wrong') });

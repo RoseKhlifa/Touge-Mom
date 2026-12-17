@@ -104,7 +104,8 @@ func TestTruncatedAndHTTPFailures(t *testing.T) {
 		_, err := p.Generate(context.Background(), Request{Problem: testSnapshot(), Profile: DefaultProfile()})
 		server.Close()
 		pe, ok := err.(*Error)
-		if !ok || pe.HTTPStatus != status || !pe.BilledUnknown || !pe.Retryable {
+		// 429 turns the request away; 500 may come after the answer was made.
+		if !ok || pe.HTTPStatus != status || pe.BilledUnknown != (status == 500) || !pe.Retryable {
 			t.Fatalf("status %d error: %#v", status, err)
 		}
 	}
@@ -131,7 +132,7 @@ func TestPaymentRequiredIsStableNonRetryableAndOpaque(t *testing.T) {
 	_, err = p.Generate(context.Background(), Request{Problem: testSnapshot(), Profile: DefaultProfile()})
 	server.Close()
 	pe, ok := err.(*Error)
-	if !ok || pe.Kind != "provider_payment_required" || pe.HTTPStatus != http.StatusPaymentRequired || pe.Retryable || !pe.BilledUnknown || IsRetryableError(err) || IsAvailabilityError(err) {
+	if !ok || pe.Kind != "provider_payment_required" || pe.HTTPStatus != http.StatusPaymentRequired || pe.Retryable || pe.BilledUnknown || IsRetryableError(err) || IsAvailabilityError(err) {
 		t.Fatalf("payment-required classification: %#v", err)
 	}
 	if strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "balance") {
@@ -147,7 +148,8 @@ func TestTimeoutIsClassifiedWithoutResponseDetails(t *testing.T) {
 	p, _ := NewDeepSeek(Config{APIKey: "secret-key", BaseURL: "http://provider.invalid", HTTPClient: &http.Client{Transport: rt}, Timeout: 10 * time.Millisecond})
 	_, err := p.Generate(context.Background(), Request{Problem: testSnapshot(), Profile: DefaultProfile()})
 	pe, ok := err.(*Error)
-	if !ok || pe.Kind != "timeout" || !pe.Retryable || !pe.BilledUnknown || strings.Contains(err.Error(), "secret-key") {
+	// This transport never writes the request, so the service never had it.
+	if !ok || pe.Kind != "timeout" || !pe.Retryable || pe.BilledUnknown || strings.Contains(err.Error(), "secret-key") {
 		t.Fatalf("timeout classification: %#v", err)
 	}
 }

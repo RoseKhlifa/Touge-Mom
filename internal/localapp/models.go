@@ -65,6 +65,26 @@ func normalizeBaseURL(raw string) string {
 
 func deepSeekHost(host string) bool { return strings.EqualFold(host, "api.deepseek.com") }
 
+// deepSeekService reports whether the saved address is DeepSeek's own, the
+// default when it is empty. Only there may the model be left to the client:
+// any other service has its own model names, and a request for DeepSeek's is
+// refused there, call after call.
+func deepSeekService(base string) bool {
+	if base == "" {
+		return true
+	}
+	u, err := url.Parse(base)
+	return err == nil && deepSeekHost(u.Hostname())
+}
+
+// modelChosen reports whether the settings name a model the service can
+// answer: DeepSeek's service picks its own, any other needs one named.
+func modelChosen(s settings) bool { return s.Model != "" || deepSeekService(s.ModelBaseURL) }
+
+// modelNameMessage says what is missing when a service other than DeepSeek's
+// is saved without a model.
+const modelNameMessage = "用 DeepSeek 以外的服务要选一个模型：点“获取模型”从列表里选，或者照它的文档填模型名"
+
 // modelPrice is what the chosen model costs in fen per million tokens:
 // input, output.
 func modelPrice(s settings) (int64, int64) {
@@ -83,8 +103,14 @@ func fenPerMillionToMicroUSD(fen int64) int64 {
 	return (fen*1_000_000 + fenPerDollar - 1) / fenPerDollar
 }
 
-// runtimeModel is the model service settings and a key choose.
+// runtimeModel is the model service settings and a key choose. Settings
+// saved by an earlier version with another service but no model have no
+// model the service can answer, so they run without one, as with no key: the
+// levels the answer bank cannot answer wait instead of failing.
 func runtimeModel(key string, s settings) web.Model {
+	if !modelChosen(s) {
+		key = ""
+	}
 	m := web.Model{Key: key, BaseURL: s.ModelBaseURL, Name: s.Model}
 	if m.Name != "" && !answer.DeepSeekModel(m.Name) {
 		in, out := modelPrice(s)
@@ -95,7 +121,12 @@ func runtimeModel(key string, s settings) web.Model {
 }
 
 type modelView struct {
-	Configured bool   `json:"configured"`
+	// Configured says that work can use the model: a key is saved, and the
+	// service has a model to use (NeedsModel).
+	Configured bool `json:"configured"`
+	// NeedsModel says that a service other than DeepSeek's was saved, by an
+	// earlier version, without a model, so the key cannot be used yet.
+	NeedsModel bool   `json:"needs_model,omitempty"`
 	KeyHint    string `json:"key_hint,omitempty"`
 	BaseURL    string `json:"base_url,omitempty"`
 	// Model is the chosen model; empty is DeepSeek's own choice.
@@ -111,7 +142,8 @@ type modelView struct {
 }
 
 func newModelView(key string, s settings) modelView {
-	view := modelView{Configured: key != "", KeyHint: keyHint(key), BaseURL: s.ModelBaseURL, Model: s.Model, KnownModels: answer.DeepSeekModels()}
+	chosen := modelChosen(s)
+	view := modelView{Configured: key != "" && chosen, NeedsModel: !chosen, KeyHint: keyHint(key), BaseURL: s.ModelBaseURL, Model: s.Model, KnownModels: answer.DeepSeekModels()}
 	if s.Model != "" && !answer.DeepSeekModel(s.Model) {
 		view.Priced = true
 		view.InputFen, view.OutputFen = modelPrice(s)
