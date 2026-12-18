@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -129,6 +130,27 @@ func TestOutboxSurvivesARestartAndIsSent(t *testing.T) {
 		return reports == 2 && items == cloudbank.MaxObjectiveKeys+1
 	})
 	eventually(t, "the state to settle", func() bool { st := second.State(); return st.Pending == 0 && st.Sent == 4 })
+}
+
+// A read of the outbox whose context ends while it runs must not keep the
+// file open after Close. Before modernc.org/sqlite v1.40.1 the driver lost
+// the statement such a read was stepping, so the database stayed open, with
+// a read transaction that keeps the write-ahead log from being folded back,
+// until the program ended. Windows shows it: an open file cannot be removed.
+func TestAReadCutShortLetsGoOfTheOutbox(t *testing.T) {
+	for i := range 100 {
+		path := filepath.Join(t.TempDir(), "cloudsync.sqlite")
+		s := open(t, "http://127.0.0.1:1", path, nil)
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() { time.Sleep(time.Duration(i%40) * 25 * time.Microsecond); cancel() }()
+		for ctx.Err() == nil {
+			s.sendOne(ctx) // the outbox is empty: each call is one read
+		}
+		s.Close()
+		if err := os.Remove(path); err != nil {
+			t.Fatalf("attempt %d: the outbox is still open after Close: %v", i+1, err)
+		}
+	}
 }
 
 func TestReportsNeverNameTheStudent(t *testing.T) {

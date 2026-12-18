@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -34,9 +35,9 @@ func TestEvaluationZeroStatus(t *testing.T) {
 		{"unknown-status", `{"status":3,"test_sets_count":1,"sets_error_count":0}`, "API status 3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			requests := 0
+			var requests atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				requests++
+				requests.Add(1)
 				if r.Method != http.MethodGet || r.URL.Path != "/api/tasks/GAME1/game_status.json" {
 					t.Errorf("unexpected evaluation request %s %s", r.Method, r.URL.Path)
 				}
@@ -65,21 +66,20 @@ func TestEvaluationZeroStatus(t *testing.T) {
 				t.Fatalf("expected a completed unsuccessful evaluation: result=%+v err=%v", result, err)
 			}
 			if tc.wantErr == "评测结果不确定" {
-				if requests < 2 {
-					t.Fatalf("ambiguous evaluation did not continue polling: requests=%d", requests)
+				if requests.Load() < 2 {
+					t.Fatalf("ambiguous evaluation did not continue polling: requests=%d", requests.Load())
 				}
-			} else if requests != 1 {
-				t.Fatalf("evaluation was unexpectedly replayed: requests=%d", requests)
+			} else if requests.Load() != 1 {
+				t.Fatalf("evaluation was unexpectedly replayed: requests=%d", requests.Load())
 			}
 		})
 	}
 }
 
 func TestEvaluationZeroStatusIntermediateContinuesPolling(t *testing.T) {
-	requests := 0
+	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		switch requests {
+		switch requests.Add(1) {
 		case 1:
 			fmt.Fprint(w, `{"status":0,"running_code_status":1}`)
 		case 2:
@@ -96,16 +96,15 @@ func TestEvaluationZeroStatusIntermediateContinuesPolling(t *testing.T) {
 	client := New(server.URL)
 	task := decodeTaskFixture(t, programmingTaskFixture("GAME1", 1))
 	result, err := client.WaitEvaluation(context.Background(), task, evaluationStatusSavedFixture(), PollOptions{Timeout: time.Second, Interval: time.Millisecond})
-	if err != nil || result == nil || !result.Completed || !result.Passed || requests != 5 {
-		t.Fatalf("result=%+v err=%v requests=%d", result, err, requests)
+	if err != nil || result == nil || !result.Completed || !result.Passed || requests.Load() != 5 {
+		t.Fatalf("result=%+v err=%v requests=%d", result, err, requests.Load())
 	}
 }
 
 func TestEvaluationAmbiguousZeroStatusContinuesUntilFreshTerminalPass(t *testing.T) {
-	requests := 0
+	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		switch requests {
+		switch requests.Add(1) {
 		case 1:
 			// The platform can briefly return status=0 before it has attached
 			// either failure details or a running marker.
@@ -120,8 +119,8 @@ func TestEvaluationAmbiguousZeroStatusContinuesUntilFreshTerminalPass(t *testing
 	client := New(server.URL)
 	task := decodeTaskFixture(t, programmingTaskFixture("GAME1", 1))
 	result, err := client.WaitEvaluation(context.Background(), task, evaluationStatusSavedFixture(), PollOptions{Timeout: time.Second, Interval: time.Millisecond})
-	if err != nil || result == nil || !result.Completed || !result.Passed || requests != 3 {
-		t.Fatalf("ambiguous zero status was treated as terminal: result=%+v err=%v requests=%d", result, err, requests)
+	if err != nil || result == nil || !result.Completed || !result.Passed || requests.Load() != 3 {
+		t.Fatalf("ambiguous zero status was treated as terminal: result=%+v err=%v requests=%d", result, err, requests.Load())
 	}
 }
 
