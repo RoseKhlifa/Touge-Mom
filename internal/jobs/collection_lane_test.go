@@ -1,8 +1,8 @@
 package jobs
 
 import (
-	"fmt"
 	"context"
+	"fmt"
 	"path/filepath"
 	"sync/atomic"
 	"testing"

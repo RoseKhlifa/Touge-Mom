@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"time"
 )
 
 type ExerciseCode string
@@ -120,6 +121,10 @@ type ExercisePaper struct {
 	QuestionTypes []ExerciseQuestionGroup `json:"exercise_question_types"`
 	Questions     []ExerciseQuestion      `json:"questions,omitempty"`
 	StateKnown    bool                    `json:"-"`
+	// writableUntil is the student's personal deadline on a paper the write
+	// guard returned, and on its read-backs (RereadExercisePaper); zero on
+	// any other read, which takes no answers.
+	writableUntil time.Time
 }
 type ExerciseUserInfo struct {
 	StateKnown     bool   `json:"-"`

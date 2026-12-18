@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -134,5 +135,39 @@ func TestStoreRunIdempotencyUsageAndCanary(t *testing.T) {
 	r.Data = bad
 	if err = s.PutRun(ctx, r); err == nil {
 		t.Fatal("private run data accepted")
+	}
+}
+
+// The bank's lookups read an answer's evaluations by solution_id and an
+// objective answer's verifications by answer_hash; both must use an index,
+// not scan the whole table once per answer (audit of 2026-12-17).
+func TestLookupsUseIndexes(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "bank.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, query := range []string{
+		"SELECT id,evidence_json,created_at FROM verifications WHERE solution_id=1 ORDER BY id",
+		"SELECT id FROM objective_answers WHERE answer_hash='x'",
+	} {
+		rows, err := s.db.Query("EXPLAIN QUERY PLAN " + query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, detail)
+		}
+		rows.Close()
+		joined := strings.Join(plan, "; ")
+		if !strings.Contains(joined, "USING INDEX") && !strings.Contains(joined, "USING COVERING INDEX") || strings.Contains(joined, "SCAN") {
+			t.Fatalf("%s: plan %q", query, joined)
+		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,6 +38,12 @@ type bankHitHomework struct {
 	belowFull map[int]bool
 	// zeroPoint levels are worth no points.
 	zeroPoint map[int]bool
+	// refuseBuild counts, per level, the formal evaluations the platform
+	// refuses to start (game_build status -2) before it accepts one.
+	refuseBuild map[int]int
+	// skippable levels let the homework go on after a confirmed failure
+	// (skip_level and shixun.task_pass).
+	skippable bool
 }
 
 func newBankHitHomework(t *testing.T, levels int) *bankHitHomework {
@@ -74,9 +81,13 @@ func (h *bankHitHomework) reset() {
 	}
 }
 
-func bankHitTask(position int) string {
-	return fmt.Sprintf(`{"st":0,"homework_common_id":44,"game":{"identifier":"G%d","id":%d,"myshixun_id":8,"status":0},"myshixun":{"id":8,"identifier":"RUNTIME"},"shixun":{"identifier":"SHIXUN","name":"experiment","challenges_count":%d},"user":{"user_id":5},"challenge":{"id":%d,"st":0,"with_code_file":true,"position":%d,"subject":%q,"task_pass":"print ok","path":"main.cpp"},"code_editor":{"shixun_environment_id":12,"name":"C/C++"},"shixun_environments":[{"shixun_environment_id":12,"tab_type":1}],"test_sets":[{"is_public":true,"input":"1","output":"ok"}]}`,
-		position, 300+position, 9, preflightChallengeID(position), position, preflightTitle(position))
+func bankHitTask(position int, skippable bool) string {
+	skip, taskPass := "", ""
+	if skippable {
+		skip, taskPass = `"skip_level":true,`, `,"task_pass":true`
+	}
+	return fmt.Sprintf(`{%s"st":0,"homework_common_id":44,"game":{"identifier":"G%d","id":%d,"myshixun_id":8,"status":0},"myshixun":{"id":8,"identifier":"RUNTIME"},"shixun":{"identifier":"SHIXUN","name":"experiment","challenges_count":%d%s},"user":{"user_id":5},"challenge":{"id":%d,"st":0,"with_code_file":true,"position":%d,"subject":%q,"task_pass":"print ok","path":"main.cpp"},"code_editor":{"shixun_environment_id":12,"name":"C/C++"},"shixun_environments":[{"shixun_environment_id":12,"tab_type":1}],"test_sets":[{"is_public":true,"input":"1","output":"ok"}]}`,
+		skip, position, 300+position, 9, taskPass, preflightChallengeID(position), position, preflightTitle(position))
 }
 
 func (h *bankHitHomework) handle(w http.ResponseWriter, r *http.Request) {
@@ -150,14 +161,16 @@ func (h *bankHitHomework) handle(w http.ResponseWriter, r *http.Request) {
 			Content  string `json:"content"`
 			Evaluate int    `json:"evaluate"`
 			Path     string `json:"path"`
+			GameID   int64  `json:"game_id"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		target := 0
-		for p := 1; p <= h.levels; p++ {
-			if !h.passed[p] {
-				target = p
-				break
-			}
+		// The save names its level by game id (300 + position): a level put
+		// off for later is saved after the ones behind it.
+		target := int(body.GameID - 300)
+		if target < 1 || target > h.levels {
+			h.t.Errorf("save names unknown game %d", body.GameID)
+			http.Error(w, "unknown game", http.StatusBadRequest)
+			return
 		}
 		h.source[target] = body.Content
 		h.sequence = append(h.sequence, fmt.Sprintf("POST L%d update_file evaluate=%d (save)", target, body.Evaluate))
@@ -166,6 +179,12 @@ func (h *bankHitHomework) handle(w http.ResponseWriter, r *http.Request) {
 		h.sequence = append(h.sequence, fmt.Sprintf("POST L%d log_output (self-test address)", position))
 		json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"wss_url": "ws" + strings.TrimPrefix(h.server.URL, "http") + "/runtime"}})
 	case strings.HasSuffix(path, "/game_build.json"):
+		if h.refuseBuild[position] > 0 {
+			h.refuseBuild[position]--
+			h.sequence = append(h.sequence, fmt.Sprintf("POST L%d game_build (refused)", position))
+			fmt.Fprint(w, `{"status":-2}`)
+			return
+		}
 		h.sequence = append(h.sequence, fmt.Sprintf("POST L%d game_build (start evaluation)", position))
 		fmt.Fprint(w, `{"status":1,"port":1}`)
 	case strings.HasSuffix(path, "/game_status.json"):
@@ -174,7 +193,7 @@ func (h *bankHitHomework) handle(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"status":2,"test_sets_count":1,"sets_error_count":0,"test_sets":[{"is_public":true,"input":"1","output":"ok","result":true,"compile_success":1}]}`)
 	case strings.HasPrefix(path, "/api/tasks/G") && strings.HasSuffix(path, ".json"):
 		h.sequence = append(h.sequence, fmt.Sprintf("GET  L%d task (task details)", position))
-		fmt.Fprint(w, bankHitTask(position))
+		fmt.Fprint(w, bankHitTask(position, h.skippable))
 	default:
 		h.t.Errorf("unexpected bank-hit route %s", path)
 		http.NotFound(w, r)
@@ -285,5 +304,61 @@ func TestRunHomeworkCompletesZeroPointLevel(t *testing.T) {
 	}
 	if err != nil || again.Status != "passed" || again.SkippedLevels != 2 {
 		t.Fatalf("second run=%+v err=%v", again, err)
+	}
+}
+
+// A level the platform refused to evaluate is put off while the others run and
+// done again at the end of the homework. The retry is a run of its own: under
+// the first attempt's key the solver hands back the refusal it is retrying.
+func TestRunHomeworkRetriesADeferredLevel(t *testing.T) {
+	h := newBankHitHomework(t, 2)
+	h.skippable = true
+	h.refuseBuild = map[int]int{1: 1}
+	svc := New(bank(t), &fakeProvider{}, Config{BudgetMicroUSD: 1000})
+	r, err := svc.RunHomework(context.Background(), educoder.New(h.server.URL), Request{Owner: "o", Course: "C", HomeworkID: 44, Mode: solver.ModeSubmit, IdempotencyKey: "job"}, nil)
+	sequence := h.take()
+	if err != nil || r.Status != "passed" || r.ReasonCode != "" || r.CompletedLevels != 2 || r.FailedLevels != 0 {
+		t.Fatalf("batch=%+v err=%v\n%s", r, err, strings.Join(sequence, "\n"))
+	}
+	var builds []string
+	for _, line := range sequence {
+		if strings.Contains(line, "game_build") {
+			builds = append(builds, line)
+		}
+	}
+	want := []string{"POST L1 game_build (refused)", "POST L2 game_build (start evaluation)", "POST L1 game_build (start evaluation)"}
+	if !slices.Equal(builds, want) {
+		t.Fatalf("builds=%q, want %q\n%s", builds, want, strings.Join(sequence, "\n"))
+	}
+	if r.Levels[0].Status != "passed" || r.Levels[1].Status != "passed" {
+		t.Fatalf("levels=%+v", r.Levels)
+	}
+}
+
+// A job that resumes reads each level's run back by its key, without the error
+// the first pass saw. A refused evaluation is still put off and retried, and
+// the retry that already ran is not run a third time.
+func TestResumedHomeworkStillRetriesARefusedLevel(t *testing.T) {
+	h := newBankHitHomework(t, 2)
+	h.skippable = true
+	h.refuseBuild = map[int]int{1: 2}
+	svc := New(bank(t), &fakeProvider{}, Config{BudgetMicroUSD: 1000})
+	request := Request{Owner: "o", Course: "C", HomeworkID: 44, Mode: solver.ModeSubmit, IdempotencyKey: "job"}
+	first, err := svc.RunHomework(context.Background(), educoder.New(h.server.URL), request, nil)
+	sequence := h.take()
+	if err != nil || first.Status != "resource_unavailable" || first.ReasonCode != "resource_unavailable" || first.CompletedLevels != 1 || first.FailedLevels != 1 {
+		t.Fatalf("first=%+v err=%v\n%s", first, err, strings.Join(sequence, "\n"))
+	}
+	// The same job again: both stored runs of level 1 are handed back, so it
+	// sends no build and still ends on the platform's refusal.
+	again, err := svc.RunHomework(context.Background(), educoder.New(h.server.URL), request, nil)
+	sequence = h.take()
+	for _, line := range sequence {
+		if strings.Contains(line, "game_build") || strings.Contains(line, "update_file") {
+			t.Fatalf("a resumed job wrote again: %q\n%s", line, strings.Join(sequence, "\n"))
+		}
+	}
+	if err != nil || again.Status != "resource_unavailable" || again.ReasonCode != "resource_unavailable" || again.Levels[0].Status != "resource_unavailable" || again.Levels[1].Status != "skipped" {
+		t.Fatalf("again=%+v err=%v\n%s", again, err, strings.Join(sequence, "\n"))
 	}
 }

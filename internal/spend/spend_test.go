@@ -187,6 +187,103 @@ func TestAnUnreadableLedgerStopsCallsOnlyUnderALimit(t *testing.T) {
 			t.Fatalf("limits %v: want the ledger's error, got %v", limits, err)
 		}
 	}
+	if w.reserved != 0 {
+		t.Fatalf("refused calls kept %d reserved", w.reserved)
+	}
+}
+
+// slowLedger keeps its first read waiting until let is closed.
+type slowLedger struct {
+	ledger
+	once         sync.Once
+	reading, let chan struct{}
+}
+
+func (l *slowLedger) wait() {
+	first := false
+	l.once.Do(func() { first = true })
+	if first {
+		close(l.reading)
+		<-l.let
+	}
+}
+
+func (l *slowLedger) SpendSince(ctx context.Context, t time.Time) (int64, error) {
+	l.wait()
+	return l.ledger.SpendSince(ctx, t)
+}
+
+func (l *slowLedger) QuestionSpend(ctx context.Context, question string) (int64, error) {
+	l.wait()
+	return l.ledger.QuestionSpend(ctx, question)
+}
+
+// soon fails the test when f does not return at once.
+func soon(t *testing.T, what string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("%s waited for another call's read of the ledger", what)
+	}
+}
+
+// A slow read of the ledger holds up no other call: while one call waits on
+// it, others are checked and end, the limits change and the settings page
+// reads the month. Calls checked at the same time still stay within the
+// month's limit together.
+func TestASlowLedgerHoldsUpNoOtherCall(t *testing.T) {
+	ctx := context.Background()
+	book := &slowLedger{reading: make(chan struct{}), let: make(chan struct{})}
+	var once sync.Once
+	let := func() { once.Do(func() { close(book.let) }) }
+	defer let()
+	w := New(book)
+	w.SetLimits(0, 1000)
+	type reserved struct {
+		hold *Hold
+		err  error
+	}
+	slow := make(chan reserved, 1)
+	go func() {
+		hold, err := w.Reserve(ctx, "level:a/1/x", 600)
+		slow <- reserved{hold, err}
+	}()
+	<-book.reading
+
+	// 600 is under way: 600 more could pass the limit, 400 cannot.
+	var err error
+	soon(t, "a call", func() { _, err = w.Reserve(ctx, "level:a/1/y", 600) })
+	if limitScope(t, err) != ScopeMonth {
+		t.Fatalf("passed the month: %v", err)
+	}
+	var hold *Hold
+	soon(t, "a call", func() { hold, err = w.Reserve(ctx, "level:a/1/z", 400) })
+	if err != nil {
+		t.Fatalf("within the month: %v", err)
+	}
+	var summary Summary
+	soon(t, "the settings page", func() { summary, err = w.Summary(ctx) })
+	if err != nil || summary.Spent != 1000 {
+		t.Fatalf("summary %+v %v", summary, err)
+	}
+	soon(t, "a call ending", hold.Release)
+	soon(t, "a change of the limits", func() { w.SetLimits(0, 2000) })
+
+	let()
+	got := <-slow
+	if got.err != nil || got.hold == nil {
+		t.Fatalf("the slow call: %v", got.err)
+	}
+	got.hold.Release()
+	if w.reserved != 0 {
+		t.Fatalf("%d still reserved", w.reserved)
+	}
 }
 
 // Code that calls the model finds the wallet in its context; without one it

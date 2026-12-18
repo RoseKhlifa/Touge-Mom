@@ -145,12 +145,18 @@ func mayContinueAfterLevel(task *educoder.Task, result *Result, err error) bool 
 	}
 	if result.Programming != nil {
 		p := result.Programming
-		if p.Status == "uncertain" || p.Status == "verification_unconfirmed" || (p.Evaluation != nil && !p.Evaluation.Completed) {
+		// An unfinished evaluation may be one the platform is still running,
+		// unless it is known never to have started.
+		if p.Status == "uncertain" || p.Status == "verification_unconfirmed" || (p.Evaluation != nil && !p.Evaluation.Completed && !runtimeFailureBeforeFormal(result, err)) {
 			return false
 		}
 	}
 	switch result.Status {
 	case "public_contract_conflict", "context_unavailable", "attempts_exhausted", "selftest_failed", "generation_stalled", "model_error", "invalid_candidate", "resource_unavailable", "prewrite_error", "save_unverified", "saved_not_submitted", "save_error", "workspace_changed":
+		return true
+	case "score_withheld":
+		// Proven answers the platform scored below full: the next levels do
+		// not depend on this one's score.
 		return true
 	case "budget_exhausted":
 		// The student's spending limit stopped the model before a call, not
@@ -160,18 +166,13 @@ func mayContinueAfterLevel(task *educoder.Task, result *Result, err error) bool 
 	return false
 }
 
-// graphicFailureBeforeWrite is deliberately narrow. Quota/resource errors and
-// the explicit pre-write/save stages prove that no formal build was sent, so
-// another level may run and the failed level can be retried once later. A
-// build-sent/accepted mutation remains fail-closed because replaying it could
-// duplicate an upstream submission.
-func graphicFailureBeforeWrite(result *Result, err error) bool {
-	return runtimeFailureBeforeFormal(result, err)
-}
-
-// runtimeFailureBeforeFormal also covers a programming self-test the platform
-// refused before running any code: nothing formal was written, so the level
-// may wait while others run and be retried once at the end of the homework.
+// runtimeFailureBeforeFormal reports a level that failed before anything formal
+// reached the platform: a self-test or formal evaluation the platform refused to
+// start, an exhausted environment quota or busy runtime, or a save that stopped
+// before its build. Such a level may wait while the others run and is retried
+// once at the end of the homework. It is deliberately narrow: a build that was
+// sent or accepted stays fail-closed, since replaying it could duplicate a
+// submission.
 func runtimeFailureBeforeFormal(result *Result, err error) bool {
 	var refused *educoder.SelfTestRefusedError
 	if errors.As(err, &refused) {
@@ -195,10 +196,18 @@ func runtimeFailureBeforeFormal(result *Result, err error) bool {
 	if errors.As(err, &quota) || errors.As(err, &resource) {
 		return true
 	}
-	if result != nil && result.Programming != nil && result.Programming.Evaluation != nil {
-		switch result.Programming.Evaluation.Status {
-		case "prewrite_error", "resource_unavailable", "saved_not_submitted", "save_unverified", "save_error", "editor_changed":
+	// A run read back from the store has its explicit stages but not its
+	// error: a job that resumes defers the level as the first pass did.
+	if result != nil && result.Programming != nil {
+		p := result.Programming
+		if p.SelfTestStatus == "unavailable" && p.Evaluation == nil {
 			return true
+		}
+		if p.Evaluation != nil {
+			switch p.Evaluation.Status {
+			case "build_refused", "prewrite_error", "resource_unavailable", "saved_not_submitted", "save_unverified", "save_error", "editor_changed":
+				return true
+			}
 		}
 	}
 	return false

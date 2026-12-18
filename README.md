@@ -68,7 +68,7 @@ xattr -dr com.apple.quarantine "/Applications/头歌妈妈.app"
 
 ```bash
 npm ci --ignore-scripts
-npm run build
+npm run ui:build
 cd desktop
 go run .
 ```
@@ -94,7 +94,9 @@ bash desktop/build/darwin/package.sh
 | `internal/questionbank` | 本机的做题记录（SQLite）：断点续做、不重复试已经失败的答案 |
 | `internal/cloudbank`、`internal/cloudsync` | 云端题库（api.touge.mom）的接口和客户端的同步：查答案、待分享记录 |
 | `internal/taskservice`、`internal/jobs` | 整份作业、整门课程的调度和进度 |
-| `internal/web`、`web/` | 本地服务接口和界面 |
+| `internal/web` | 本地服务接口 |
+| `ui/` | 客户端界面（React） |
+| `web/` | 界面共用的部分：接口调用、做题进度和停止原因的说法、字体和图标 |
 | `internal/localapp` | 在自己电脑上运行的单用户版和本机设置 |
 | `desktop/` | 桌面客户端：Wails 窗口、在线更新（`desktop/update`），Windows、macOS 的打包脚本（单独的 Go 模块） |
 | `internal/release` | 发布清单：每个版本的程序和安装包、签名和客户端信任的公钥；版本历史 `history.md` |

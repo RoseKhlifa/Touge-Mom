@@ -46,6 +46,7 @@ func TestContinueAfterFailureStopsUnknownAndAllowsOnlyConfirmedFailures(t *testi
 		{"public_contract_conflict", true},
 		{"context_unavailable", true},
 		{"workspace_changed", true},
+		{"score_withheld", true},
 		{"uncertain", false},
 		{"verification_unconfirmed", false},
 		{"budget_exhausted", false},

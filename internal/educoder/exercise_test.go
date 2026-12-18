@@ -29,6 +29,27 @@ type examFixture struct {
 	notModified    bool
 	closedPaper    bool
 	overview       map[string]any
+	// requests counts every request the fixture answered.
+	requests int
+}
+
+// guardedSave saves one answer the way a run does: the write guard first, then
+// the save against the paper it returned.
+func guardedSave(ctx context.Context, c *Client, a ExerciseAnswer) (*ExerciseAnswerAck, error) {
+	p, err := c.ExerciseWriteGuard(ctx, "COURSE1", 51)
+	if err != nil {
+		return nil, err
+	}
+	return c.SaveExerciseAnswer(ctx, "COURSE1", 51, p, a)
+}
+
+// guardedCommit hands the paper in the way a run does, after the write guard.
+func guardedCommit(ctx context.Context, c *Client) (*ExerciseCommitResult, error) {
+	p, err := c.ExerciseWriteGuard(ctx, "COURSE1", 51)
+	if err != nil {
+		return nil, err
+	}
+	return c.CommitExercise(ctx, "COURSE1", 51, p)
 }
 
 func newExamFixture(t *testing.T) (*examFixture, *Client, func()) {
@@ -58,6 +79,7 @@ func newExamFixture(t *testing.T) (*examFixture, *Client, func()) {
 func (f *examFixture) handle(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.requests++
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method == http.MethodPost {
 		f.writes = append(f.writes, r.URL.Path)
@@ -127,10 +149,17 @@ func TestExerciseObservedLifecycle(t *testing.T) {
 	}
 	text := "  MiXeD case  "
 	answers := []ExerciseAnswer{{QuestionID: 101, QuestionType: 0, ChoiceID: 1002}, {QuestionID: 102, QuestionType: 2, ChoiceID: 2007}, {QuestionID: 103, QuestionType: 3, ChoiceID: 1, AnswerText: &text}}
+	current, err := c.ExerciseWriteGuard(ctx, "COURSE1", 51)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, a := range answers {
-		ack, err := c.SaveExerciseAnswer(ctx, "COURSE1", 51, a)
+		ack, err := c.SaveExerciseAnswer(ctx, "COURSE1", 51, current, a)
 		if err != nil || ack == nil || !ack.Saved || ack.ReadbackVerified {
 			t.Fatalf("save ack: %#v %v", ack, err)
+		}
+		if current, err = c.RereadExercisePaper(ctx, current); err != nil {
+			t.Fatalf("read-back: %v", err)
 		}
 	}
 	if len(f.writes) != 3 {
@@ -145,7 +174,7 @@ func TestExerciseObservedLifecycle(t *testing.T) {
 	if f.bodies[2]["answer_text"] != text || f.bodies[2]["exercise_choice_id"] != float64(1) {
 		t.Fatalf("blank text normalized: %#v", f.bodies[2])
 	}
-	got, err := c.CommitExercise(ctx, "COURSE1", 51)
+	got, err := guardedCommit(ctx, c)
 	if err != nil || !got.Acknowledged || !got.Reconciled || !got.Submission.ConfirmedSubmitted {
 		t.Fatalf("commit: %#v %v", got, err)
 	}
@@ -184,7 +213,7 @@ func TestExerciseWritesRejectFreshState(t *testing.T) {
 			f, c, close := newExamFixture(t)
 			defer close()
 			tc.change(f)
-			_, err := c.SaveExerciseAnswer(context.Background(), "COURSE1", 51, ExerciseAnswer{QuestionID: 101, QuestionType: 0, ChoiceID: 1001})
+			_, err := guardedSave(context.Background(), c, ExerciseAnswer{QuestionID: 101, QuestionType: 0, ChoiceID: 1001})
 			if ExerciseErrorCode(err) != tc.code {
 				t.Fatalf("error=%v code=%s want=%s", err, ExerciseErrorCode(err), tc.code)
 			}
@@ -221,7 +250,7 @@ func TestExerciseAnswerBoundToFreshQuestion(t *testing.T) {
 			if tc.change != nil {
 				tc.change(f)
 			}
-			_, err := c.SaveExerciseAnswer(context.Background(), "COURSE1", 51, tc.answer)
+			_, err := guardedSave(context.Background(), c, tc.answer)
 			if ExerciseErrorCode(err) != tc.code {
 				t.Fatalf("error=%v code=%s want=%s", err, ExerciseErrorCode(err), tc.code)
 			}
@@ -238,7 +267,7 @@ func TestExerciseCommitLostAckReconcilesWithoutRepeat(t *testing.T) {
 			defer close()
 			f.commitHTTP = 502
 			f.commitSucceeds = committed
-			got, err := c.CommitExercise(context.Background(), "COURSE1", 51)
+			got, err := guardedCommit(context.Background(), c)
 			if committed {
 				if err != nil || got.Acknowledged || !got.Reconciled {
 					t.Fatalf("reconcile: %#v %v", got, err)
@@ -256,12 +285,12 @@ func TestExerciseMissingSaveAckAndUnansweredCommit(t *testing.T) {
 	f, c, close := newExamFixture(t)
 	defer close()
 	f.ack = `{"alert":[]}`
-	if _, err := c.SaveExerciseAnswer(context.Background(), "COURSE1", 51, ExerciseAnswer{QuestionID: 101, QuestionType: 0, ChoiceID: 1001}); ExerciseErrorCode(err) != ExerciseUpstream {
+	if _, err := guardedSave(context.Background(), c, ExerciseAnswer{QuestionID: 101, QuestionType: 0, ChoiceID: 1001}); ExerciseErrorCode(err) != ExerciseUpstream {
 		t.Fatalf("missing ack accepted: %v", err)
 	}
 	f.writes = nil
 	f.check["question_undo"] = 1
-	if _, err := c.CommitExercise(context.Background(), "COURSE1", 51); ExerciseErrorCode(err) != ExerciseActionRequired {
+	if _, err := guardedCommit(context.Background(), c); ExerciseErrorCode(err) != ExerciseActionRequired {
 		t.Fatalf("unanswered commit accepted: %v", err)
 	}
 	if len(f.writes) != 0 {
@@ -425,7 +454,7 @@ func TestExerciseHeaderSecurityRequirementsRemainEnforced(t *testing.T) {
 			f, c, close := newExamFixture(t)
 			defer close()
 			f.overview[field] = true
-			if _, err := c.SaveExerciseAnswer(context.Background(), "COURSE1", 51, ExerciseAnswer{QuestionID: 101, QuestionType: 0, ChoiceID: 1001}); ExerciseErrorCode(err) != ExerciseActionRequired {
+			if _, err := guardedSave(context.Background(), c, ExerciseAnswer{QuestionID: 101, QuestionType: 0, ChoiceID: 1001}); ExerciseErrorCode(err) != ExerciseActionRequired {
 				t.Fatalf("header requirement %s bypassed: %v", field, err)
 			}
 			if len(f.writes) != 0 {
@@ -497,7 +526,7 @@ func TestExerciseSaveBindsGeneratedQuestionBeforePost(t *testing.T) {
 			} else {
 				question["question_choices"].([]any)[0].(map[string]any)["choice_text"] = "Different option, same id"
 			}
-			_, err = c.SaveExerciseAnswer(context.Background(), "COURSE1", 51, ExerciseAnswer{QuestionID: 101, QuestionType: 0, ChoiceID: 1001, ExpectedQuestionHash: hash})
+			_, err = guardedSave(context.Background(), c, ExerciseAnswer{QuestionID: 101, QuestionType: 0, ChoiceID: 1001, ExpectedQuestionHash: hash})
 			if ExerciseErrorCode(err) != ExerciseIdentityMismatch {
 				t.Fatalf("changed question accepted: %v", err)
 			}
@@ -513,12 +542,124 @@ func TestExerciseSaveBindsGeneratedQuestionBeforePost(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = c.SaveExerciseAnswer(context.Background(), "COURSE1", 51, ExerciseAnswer{QuestionID: 101, QuestionType: 0, ChoiceID: 1001, ExpectedQuestionHash: ExerciseQuestionHash(paper.Questions[0])})
+		_, err = guardedSave(context.Background(), c, ExerciseAnswer{QuestionID: 101, QuestionType: 0, ChoiceID: 1001, ExpectedQuestionHash: ExerciseQuestionHash(paper.Questions[0])})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(f.bodies) != 1 || len(f.bodies[0]) != 3 {
 			t.Fatalf("local question hash leaked into upstream wire: %#v", f.bodies)
+		}
+	})
+}
+
+// The write guard runs once before a run of answers; after it each answer
+// costs its save and its read-back. Until 0.1.222 every save ran the whole
+// guard again, about a dozen requests a question.
+func TestExerciseAnswersAfterTheGuardCostTwoRequestsEach(t *testing.T) {
+	f, c, close := newExamFixture(t)
+	defer close()
+	ctx := context.Background()
+	current, err := c.ExerciseWriteGuard(ctx, "COURSE1", 51)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.requests = 0
+	f.mu.Unlock()
+	text := "x"
+	answers := []ExerciseAnswer{{QuestionID: 101, QuestionType: 0, ChoiceID: 1002}, {QuestionID: 102, QuestionType: 2, ChoiceID: 2007}, {QuestionID: 103, QuestionType: 3, ChoiceID: 1, AnswerText: &text}}
+	for _, a := range answers {
+		if _, err := c.SaveExerciseAnswer(ctx, "COURSE1", 51, current, a); err != nil {
+			t.Fatal(err)
+		}
+		if current, err = c.RereadExercisePaper(ctx, current); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.requests != 2*len(answers) || len(f.writes) != len(answers) {
+		t.Fatalf("%d requests and %d writes for %d answers", f.requests, len(f.writes), len(answers))
+	}
+}
+
+// Between answers, what the read-back shows still stops the next save before
+// it is sent, and so does the personal deadline the guard read; an answer is
+// never saved against a paper the guard did not check.
+func TestExerciseSavesBetweenGuardsStillStop(t *testing.T) {
+	answer := ExerciseAnswer{QuestionID: 101, QuestionType: 0, ChoiceID: 1001}
+	for _, tc := range []struct {
+		name   string
+		change func(*examFixture)
+		code   ExerciseCode
+	}{
+		{"submitted elsewhere", func(f *examFixture) { f.paper["exercise"].(map[string]any)["commit_status"] = 2 }, ExerciseAlreadySubmitted},
+		{"supervision switched on", func(f *examFixture) { f.paper["exercise"].(map[string]any)["screen_open"] = true }, ExerciseActionRequired},
+		{"another attempt", func(f *examFixture) { f.paper["exercise"].(map[string]any)["exercise_user_id"] = 602 }, ExerciseIdentityMismatch},
+		{"question changed", func(f *examFixture) {
+			f.paper["exercise_question_types"].([]any)[0].(map[string]any)["items"].([]any)[0].(map[string]any)["question_choices"].([]any)[1].(map[string]any)["choice_id"] = 1001
+		}, ExerciseUnsupportedQuestion},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c, close := newExamFixture(t)
+			defer close()
+			ctx := context.Background()
+			current, err := c.ExerciseWriteGuard(ctx, "COURSE1", 51)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.mu.Lock()
+			tc.change(f)
+			f.mu.Unlock()
+			if current, err = c.RereadExercisePaper(ctx, current); err == nil {
+				_, err = c.SaveExerciseAnswer(ctx, "COURSE1", 51, current, answer)
+			}
+			if ExerciseErrorCode(err) != tc.code {
+				t.Fatalf("error=%v code=%s want=%s", err, ExerciseErrorCode(err), tc.code)
+			}
+			if len(f.writes) != 0 {
+				t.Fatal("a save was sent")
+			}
+		})
+	}
+	t.Run("deadline passed", func(t *testing.T) {
+		f, c, close := newExamFixture(t)
+		defer close()
+		ctx := context.Background()
+		current, err := c.ExerciseWriteGuard(ctx, "COURSE1", 51)
+		if err != nil {
+			t.Fatal(err)
+		}
+		current.writableUntil = time.Now().Add(-time.Second)
+		f.mu.Lock()
+		f.requests = 0
+		f.mu.Unlock()
+		if _, err := c.SaveExerciseAnswer(ctx, "COURSE1", 51, current, answer); ExerciseErrorCode(err) != ExerciseExpired {
+			t.Fatalf("saved after the deadline: %v", err)
+		}
+		if _, err := c.CommitExercise(ctx, "COURSE1", 51, current); ExerciseErrorCode(err) != ExerciseExpired {
+			t.Fatalf("committed after the deadline: %v", err)
+		}
+		if f.requests != 0 {
+			t.Fatalf("%d requests after the deadline", f.requests)
+		}
+	})
+	t.Run("paper the guard did not check", func(t *testing.T) {
+		f, c, close := newExamFixture(t)
+		defer close()
+		ctx := context.Background()
+		plain, err := c.ExercisePaper(ctx, "COURSE1", 51)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.SaveExerciseAnswer(ctx, "COURSE1", 51, plain, answer); ExerciseErrorCode(err) != ExerciseActionRequired {
+			t.Fatalf("saved against an unguarded paper: %v", err)
+		}
+		if _, err := c.CommitExercise(ctx, "COURSE1", 51, plain); ExerciseErrorCode(err) != ExerciseActionRequired {
+			t.Fatalf("committed an unguarded paper: %v", err)
+		}
+		if len(f.writes) != 0 {
+			t.Fatal("an unguarded paper was written")
 		}
 	})
 }

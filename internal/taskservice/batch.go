@@ -135,7 +135,7 @@ func (s *Service) RunHomework(ctx context.Context, client *educoder.Client, req 
 		return &BatchResult{Title: hw.Name, Kind: "homework", Scope: "homework", Status: "deadline_passed", ReasonCode: "deadline_passed"}, nil
 	}
 	if !hw.IsShixun || hw.ShixunIdentifier == "" {
-		out.Status = "unsupported_roster"
+		out.Status, out.ReasonCode = "unsupported_roster", "unsupported_homework"
 		return out, errors.New("selected homework is not a shixun")
 	}
 	roster, err := client.HomeworkRoster(ctx, req.Course, *hw)
@@ -163,17 +163,17 @@ func (s *Service) RunHomework(ctx context.Context, client *educoder.Client, req 
 	}
 	var partialRoster *educoder.HomeworkRosterPartialError
 	if err != nil && (!errors.As(err, &partialRoster) || roster == nil) {
-		return &BatchResult{Title: hw.Name, Kind: "homework", Scope: "homework", Status: "unsupported_roster", Diagnostics: []string{err.Error()}}, err
+		return &BatchResult{Title: hw.Name, Kind: "homework", Scope: "homework", Status: "unsupported_roster", ReasonCode: "assignment_roster_incomplete", Diagnostics: []string{err.Error()}}, err
 	}
 	if partialRoster != nil {
 		for _, diagnostic := range partialRoster.Diagnostics {
 			if strings.Contains(diagnostic, "homework runtime mapping is incomplete") {
-				return &BatchResult{Title: hw.Name, Kind: "homework", Scope: "homework", Status: "unsupported_roster", Diagnostics: partialRoster.Diagnostics}, err
+				return &BatchResult{Title: hw.Name, Kind: "homework", Scope: "homework", Status: "unsupported_roster", ReasonCode: "assignment_roster_incomplete", Diagnostics: partialRoster.Diagnostics}, err
 			}
 		}
 	}
 	if len(roster.Levels) == 0 || len(roster.Levels) > 100 {
-		out.Status = "unsupported_roster"
+		out.Status, out.ReasonCode = "unsupported_roster", "unsupported_roster"
 		return out, errors.New("homework roster is empty or exceeds 100 levels")
 	}
 	sort.Slice(roster.Levels, func(i, j int) bool { return roster.Levels[i].Position < roster.Levels[j].Position })
@@ -226,7 +226,8 @@ func (s *Service) RunHomework(ctx context.Context, client *educoder.Client, req 
 				out.Status, out.ReasonCode = "canceled", "canceled"
 				return out, ctx.Err()
 			}
-			out.Status, out.ReasonCode = "unsupported_roster", entry.ReasonCode
+			// Only this level is set aside: the others still run, and the
+			// final read counts it done if it holds a full score by then.
 			out.Diagnostics = append(out.Diagnostics, fmt.Sprintf("第 %d 关预检未通过：%s", l.Position, precheckErr.Error()))
 		}
 		levels = append(levels, l)
@@ -280,7 +281,9 @@ func (s *Service) RunHomework(ctx context.Context, client *educoder.Client, req 
 	// levels continue immediately; the failed level is retried once after the
 	// rest of the batch instead of aborting the homework.
 	pendingLevels := append([]educoder.HomeworkLevel(nil), levels...)
-	deferredGraphic := make(map[int64]bool)
+	// deferred holds the levels put off to the end of the homework after a
+	// failure before anything formal was written (runtimeFailureBeforeFormal).
+	deferred := make(map[int64]bool)
 	for cursor := 0; cursor < len(pendingLevels); cursor++ {
 		l := pendingLevels[cursor]
 		i := batchLevelIndex(out, l.ChallengeID)
@@ -291,7 +294,7 @@ func (s *Service) RunHomework(ctx context.Context, client *educoder.Client, req 
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			out.Status = "canceled"
+			out.Status, out.ReasonCode = "canceled", "canceled"
 			out.Diagnostics = append(out.Diagnostics, err.Error())
 			return out, err
 		}
@@ -350,13 +353,21 @@ func (s *Service) RunHomework(ctx context.Context, client *educoder.Client, req 
 		}
 		remaining := budget - out.CostMicroUSD - out.ReservedMicroUSD
 		if remaining <= 0 {
-			out.Status = "budget_exhausted"
+			out.Status, out.ReasonCode = "budget_exhausted", "budget_exhausted"
 			out.FailedLevels++
-			out.Levels[i].Status = "budget_exhausted"
+			out.Levels[i].Status, out.Levels[i].ReasonCode = "budget_exhausted", "budget_exhausted"
 			return out, nil
 		}
 		current := BatchProgress{TotalLevels: out.TotalLevels, CompletedLevels: out.CompletedLevels, SkippedLevels: out.SkippedLevels, FailedLevels: out.FailedLevels, CurrentPosition: l.Position, CurrentTitle: l.Title}
-		single, runErr := s.Run(ctx, bound, Request{Owner: req.Owner, Course: req.Course, HomeworkID: req.HomeworkID, Homework: hw, Game: l.Game, Mode: solver.ModeSubmit, BudgetMicroUSD: remaining, IdempotencyKey: fmt.Sprintf("%s:%d", req.IdempotencyKey, l.ChallengeID)}, func(p Progress) { emit(current, p.Phase, p.Message) })
+		// A level's run is found again by its key, so a job that resumes
+		// gets the run it started. The retry of a deferred level is another
+		// run: under the first one's key it would only be handed the failure
+		// it is retrying.
+		levelKey := fmt.Sprintf("%s:%d", req.IdempotencyKey, l.ChallengeID)
+		if deferred[l.ChallengeID] {
+			levelKey += ":retry"
+		}
+		single, runErr := s.Run(ctx, bound, Request{Owner: req.Owner, Course: req.Course, HomeworkID: req.HomeworkID, Homework: hw, Game: l.Game, Mode: solver.ModeSubmit, BudgetMicroUSD: remaining, IdempotencyKey: levelKey}, func(p Progress) { emit(current, p.Phase, p.Message) })
 		if single != nil {
 			out.ModelCalls += single.ModelCalls
 			out.CostMicroUSD += single.CostMicroUSD
@@ -407,12 +418,12 @@ func (s *Service) RunHomework(ctx context.Context, client *educoder.Client, req 
 				// or locked task cannot inherit stale preflight permission.
 				freshTask, readErr := client.CollectionLoadTask(ctx, req.Course, req.HomeworkID, l.Game)
 				if readErr == nil && roster.ValidateTask(freshTask, l) == nil && mayContinueAfterLevel(freshTask, single, runErr) {
-					if graphicFailureBeforeWrite(single, runErr) && !deferredGraphic[l.ChallengeID] {
-						deferredGraphic[l.ChallengeID] = true
+					if runtimeFailureBeforeFormal(single, runErr) && !deferred[l.ChallengeID] {
+						deferred[l.ChallengeID] = true
 						pendingLevels = append(pendingLevels, l)
-						emit(BatchProgress{TotalLevels: out.TotalLevels, CompletedLevels: out.CompletedLevels, SkippedLevels: out.SkippedLevels, FailedLevels: out.FailedLevels}, "service_pending", fmt.Sprintf("第 %d 关图形环境未完成写入，已延后重试并继续后续关卡", l.Position))
+						emit(BatchProgress{TotalLevels: out.TotalLevels, CompletedLevels: out.CompletedLevels, SkippedLevels: out.SkippedLevels, FailedLevels: out.FailedLevels}, "service_pending", fmt.Sprintf("第 %d 关这次没能运行，先做后面的关，最后再试一次", l.Position))
 					} else {
-						emit(BatchProgress{TotalLevels: out.TotalLevels, CompletedLevels: out.CompletedLevels, SkippedLevels: out.SkippedLevels, FailedLevels: out.FailedLevels}, "service_pending", fmt.Sprintf("第 %d 关已记录失败，继续处理后续可访问关卡", l.Position))
+						emit(BatchProgress{TotalLevels: out.TotalLevels, CompletedLevels: out.CompletedLevels, SkippedLevels: out.SkippedLevels, FailedLevels: out.FailedLevels}, "service_pending", fmt.Sprintf("第 %d 关没拿到满分，接着做后面的关", l.Position))
 					}
 					continue
 				}
@@ -424,8 +435,8 @@ func (s *Service) RunHomework(ctx context.Context, client *educoder.Client, req 
 		verify, e := client.HomeworkProgress(ctx, req.Course, req.HomeworkID)
 		if e != nil {
 			out.FailedLevels++
-			out.Levels[i].Status = "verification_unconfirmed"
-			out.Status = "verification_unconfirmed"
+			out.Levels[i].Status, out.Levels[i].ReasonCode = "verification_unconfirmed", "verification_unconfirmed"
+			out.Status, out.ReasonCode = "verification_unconfirmed", "verification_unconfirmed"
 			out.Diagnostics = append(out.Diagnostics, e.Error())
 			return out, e
 		}
@@ -451,8 +462,8 @@ func (s *Service) RunHomework(ctx context.Context, client *educoder.Client, req 
 				continue
 			}
 			out.FailedLevels++
-			out.Levels[i].Status = "verification_unconfirmed"
-			out.Status = "verification_unconfirmed"
+			out.Levels[i].Status, out.Levels[i].ReasonCode = "verification_unconfirmed", "verification_unconfirmed"
+			out.Status, out.ReasonCode = "verification_unconfirmed", "verification_unconfirmed"
 			for _, row := range verify.Challenges {
 				if row.ChallengeID == l.ChallengeID {
 					out.Diagnostics = append(out.Diagnostics, fmt.Sprintf("第 %d 关提交后头歌记 passed_status=%d、%s/%s 分", l.Position, row.PassedStatus, row.GameScore, row.ChallengeScore))
@@ -471,7 +482,7 @@ func (s *Service) RunHomework(ctx context.Context, client *educoder.Client, req 
 	// before exposing the batch as completely passed.
 	finalProgress, finalErr := client.HomeworkProgress(ctx, req.Course, req.HomeworkID)
 	if finalErr != nil {
-		out.Status = "verification_unconfirmed"
+		out.Status, out.ReasonCode = "verification_unconfirmed", "verification_unconfirmed"
 		out.FailedLevels++
 		out.Diagnostics = append(out.Diagnostics, finalErr.Error())
 		return out, finalErr
@@ -494,10 +505,6 @@ func (s *Service) RunHomework(ctx context.Context, client *educoder.Client, req 
 	for _, l := range levels {
 		entry, ok := byChallenge[l.ChallengeID]
 		if !ok || progressOptional(finalProgress, l.ChallengeID) {
-			continue
-		}
-		if entry.Status == "precheck_failed" {
-			finalLevels = append(finalLevels, entry)
 			continue
 		}
 		if p, full := findSettled(*hw, finalProgress, l.ChallengeID); full {
@@ -539,7 +546,14 @@ func (s *Service) RunHomework(ctx context.Context, client *educoder.Client, req 
 		out.Status, out.ReasonCode = "verification_unconfirmed", "verification_unconfirmed"
 		return out, errors.New("final homework verification did not confirm every planned level")
 	} else if out.Status == "running" {
+		// Nothing that ran failed: the levels left are those whose precheck
+		// failed. The last of them in roster order names the stop.
 		out.Status, out.ReasonCode = "needs_service", "service_required"
+		for _, entry := range out.Levels {
+			if entry.Status == "precheck_failed" {
+				out.Status, out.ReasonCode = "unsupported_roster", entry.ReasonCode
+			}
+		}
 	}
 	return out, nil
 }
@@ -665,7 +679,7 @@ func statusOf(r *Result, e error) string {
 func terminalBatchStatus(r *Result, e error) string {
 	if r != nil {
 		switch r.Status {
-		case "public_contract_conflict", "context_unavailable", "uncertain", "verification_unconfirmed", "canceled", "budget_exhausted", "model_error", "generation_stalled", "selftest_failed", "attempts_exhausted", "invalid_candidate", "unsupported_multifile", "budget_unavailable", "usage_persistence_failed", "verification_persistence_failed", "resource_unavailable", "prewrite_error", "saved_not_submitted", "save_unverified", "save_error", "editor_changed", "needs_provider", "workspace_changed":
+		case "public_contract_conflict", "context_unavailable", "uncertain", "verification_unconfirmed", "canceled", "budget_exhausted", "model_error", "generation_stalled", "selftest_failed", "attempts_exhausted", "invalid_candidate", "unsupported_multifile", "budget_unavailable", "usage_persistence_failed", "verification_persistence_failed", "resource_unavailable", "prewrite_error", "saved_not_submitted", "save_unverified", "save_error", "editor_changed", "needs_provider", "workspace_changed", "score_withheld":
 			return r.Status
 		}
 	}
@@ -765,7 +779,7 @@ func batchFailureReason(r *Result, err error) string {
 		return "selftest_stream_unconfirmed"
 	}
 	switch r.Status {
-	case "model_error", "selftest_failed", "attempts_exhausted", "verification_unconfirmed", "budget_exhausted", "canceled", "score_withheld", "upstream_resource_gone":
+	case "model_error", "selftest_failed", "attempts_exhausted", "verification_unconfirmed", "budget_exhausted", "canceled", "score_withheld", "upstream_resource_gone", "resource_unavailable":
 		return r.Status
 	case "invalid_candidate":
 		return "model_response_invalid"

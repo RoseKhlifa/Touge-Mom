@@ -273,3 +273,68 @@ func TestRefusedReportsAreDroppedAndBusyOnesKept(t *testing.T) {
 		t.Fatalf("pending %d, attempts %d, next in %ds", s.State().Pending, attempts, nextAt-time.Now().Unix())
 	}
 }
+
+// A report that could not be sent leaves the lookups alone: a level asked in a
+// pause goes to the student's paid model, and one slow upload of a large
+// answer timing out said nothing about the lookups (audit of 2026-12-17).
+func TestAFailedUploadDoesNotPauseLookups(t *testing.T) {
+	bank := &fakeBank{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/reports") {
+			// The connection drops before any reply: a network failure.
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				conn.Close()
+			}
+			return
+		}
+		bank.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	s := open(t, server.URL, filepath.Join(t.TempDir(), "o.sqlite"), nil)
+	s.AddIdentity("student01")
+	s.ReportProgramming(report("print(1)"))
+	s.sendOne(context.Background())
+	if !s.usable() {
+		t.Fatal("a failed upload paused the lookups")
+	}
+	if got := s.ProgrammingCandidates(context.Background(), ref()); len(got) != 1 {
+		t.Fatalf("lookup after a failed upload = %v", got)
+	}
+	if _, reports, _ := bank.counts(); reports != 0 || s.State().Pending != 1 {
+		t.Fatalf("reports %d, pending %d", reports, s.State().Pending)
+	}
+}
+
+// A client the bank refused works again once the bank lowers its minimum
+// version, without a restart, and the bank is asked again sooner meanwhile.
+func TestATooOldClientWorksAgainWhenTheMinimumIsLowered(t *testing.T) {
+	bank := &fakeBank{minimum: "0.2.0"}
+	server := httptest.NewServer(bank)
+	defer server.Close()
+	s := open(t, server.URL, filepath.Join(t.TempDir(), "o.sqlite"), nil)
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	checked := now
+	if s.statusDue(checked) {
+		t.Fatal("a fresh read is due again at once")
+	}
+	s.checkStatus(context.Background())
+	if s.Gate() == nil || !s.State().TooOld {
+		t.Fatal("the bank's minimum was not applied")
+	}
+	now = now.Add(tooOldInterval)
+	if !s.statusDue(checked) {
+		t.Fatal("a refused client waits hours to ask again")
+	}
+	bank.mu.Lock()
+	bank.minimum = "0.1.0"
+	bank.mu.Unlock()
+	s.checkStatus(context.Background())
+	if s.Gate() != nil || s.State().TooOld || s.State().MinimumVersion != "" || !s.usable() {
+		t.Fatalf("still refused after the minimum was lowered: %+v", s.State())
+	}
+	if s.statusDue(now) {
+		t.Fatal("a working client asks again at once")
+	}
+}

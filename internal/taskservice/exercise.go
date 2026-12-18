@@ -66,9 +66,12 @@ type exerciseProtocol interface {
 	ExerciseUserInfo(context.Context, string, int64) (*educoder.ExerciseUserInfo, error)
 	ExerciseSubmission(context.Context, string, int64) (*educoder.ExerciseSubmission, error)
 	ExerciseWriteGuard(context.Context, string, int64) (*educoder.ExercisePaper, error)
-	SaveExerciseAnswer(context.Context, string, int64, educoder.ExerciseAnswer) (*educoder.ExerciseAnswerAck, error)
+	// RereadExercisePaper reads a guarded paper again in one request; the
+	// read-back of one answer is the paper the next is saved against.
+	RereadExercisePaper(context.Context, *educoder.ExercisePaper) (*educoder.ExercisePaper, error)
+	SaveExerciseAnswer(context.Context, string, int64, *educoder.ExercisePaper, educoder.ExerciseAnswer) (*educoder.ExerciseAnswerAck, error)
 	BeginExerciseCommit(context.Context, string, int64) (*educoder.ExerciseCommitCheck, error)
-	CommitExercise(context.Context, string, int64) (*educoder.ExerciseCommitResult, error)
+	CommitExercise(context.Context, string, int64, *educoder.ExercisePaper) (*educoder.ExerciseCommitResult, error)
 }
 type exerciseOverviewProtocol interface {
 	ExerciseOverview(context.Context, string, int64) (*educoder.ExerciseOverview, error)
@@ -388,6 +391,11 @@ func (s *Service) runExercise(ctx context.Context, client exerciseProtocol, req 
 	for _, a := range candidate.Answers {
 		byID[a.QuestionID] = a
 	}
+	// Each answer is saved against the paper read back after the one before
+	// it, the first against the guarded paper: the guard's full checks run
+	// once for the run of answers, and each read-back is checked again before
+	// the next save (educoder.Client.SaveExerciseAnswer).
+	current := fresh
 	for _, q := range exerciseQuestions(fresh) {
 		a := byID[q.ID]
 		wire := educoder.ExerciseAnswer{QuestionID: q.ID, QuestionType: q.Type, ChoiceID: a.OptionID, AnswerText: a.Text, ExpectedQuestionHash: educoder.ExerciseQuestionHash(q)}
@@ -395,18 +403,24 @@ func (s *Service) runExercise(ctx context.Context, client exerciseProtocol, req 
 			wire.ChoiceID = 1
 		}
 		emit("saving", "正在逐题保存答案并读取确认")
-		ack, e := client.SaveExerciseAnswer(ctx, req.Course, req.ExerciseID, wire)
+		ack, e := client.SaveExerciseAnswer(ctx, req.Course, req.ExerciseID, current, wire)
 		if e != nil || ack == nil || !ack.Saved {
 			r.Status = "verification_unconfirmed"
 			r.ReasonCode = "answer_save_unconfirmed"
+			if code := educoder.ExerciseErrorCode(e); code == educoder.ExerciseExpired || code == educoder.ExerciseAlreadySubmitted || code == educoder.ExerciseLocked || code == educoder.ExerciseActionRequired {
+				// Refused before the save was sent: the paper's own state.
+				r.Status = "action_required"
+				r.ReasonCode = string(code)
+			}
 			return r, e
 		}
-		readback, e := client.ExercisePaper(ctx, req.Course, req.ExerciseID)
+		readback, e := client.RereadExercisePaper(ctx, current)
 		if e != nil || !exercisePaperMatches(r, readback) || !exerciseAnswerMatches(readback, q, a) {
 			r.Status = "verification_unconfirmed"
 			r.ReasonCode = "answer_readback_unconfirmed"
 			return r, e
 		}
+		current = readback
 		r.CompletedQuestions++
 		if e := persist(); e != nil {
 			return r, e
@@ -450,7 +464,7 @@ func (s *Service) runExercise(ctx context.Context, client exerciseProtocol, req 
 		return r, e
 	}
 	emit("submitting", "正在交卷并核验本人答卷状态")
-	committed, e := client.CommitExercise(ctx, req.Course, req.ExerciseID)
+	committed, e := client.CommitExercise(ctx, req.Course, req.ExerciseID, finalPaper)
 	if e == nil && committed != nil && committed.Submission != nil && exerciseSubmissionMatches(r, committed.Submission) && committed.Submission.ConfirmedSubmitted {
 		applyExerciseSubmission(r, committed.Submission)
 		return r, nil

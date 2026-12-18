@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"educoder-cli/internal/cloudbank"
 	"educoder-cli/internal/educoder"
 	"educoder-cli/internal/solver"
 )
@@ -71,5 +72,32 @@ func TestObjectiveWrongCountedAnswerIsStillRepaired(t *testing.T) {
 	r, _ := New(bank(t), provider, Config{MaxModelCalls: 2, MaxEvaluations: 2}).Run(context.Background(), client, req(solver.ModeSubmit), nil)
 	if r == nil || r.Status == "score_withheld" || provider.objectiveCalls.Load() < 2 || submits.Load() < 1 {
 		t.Fatalf("wrong answer was not repaired: result=%+v model=%d submits=%d", r, provider.objectiveCalls.Load(), submits.Load())
+	}
+}
+
+// everyKeyShared is a shared bank that has a confirmed answer for every
+// question it is asked about.
+type everyKeyShared struct {
+	fakeShared
+	answer string
+}
+
+func (f *everyKeyShared) ObjectiveAnswers(_ context.Context, keys []string) map[string]cloudbank.ObjectiveAnswer {
+	out := make(map[string]cloudbank.ObjectiveAnswer, len(keys))
+	for _, key := range keys {
+		out[key] = cloudbank.ObjectiveAnswer{Answer: f.answer, Trust: cloudbank.TrustVerified}
+	}
+	return out
+}
+
+// Answers confirmed question by question, here by the shared bank, that score
+// zero without a per-answer count were withheld as well: a repair may not
+// change them, so the model is not paid to try.
+func TestObjectiveConfirmedAnswersScoringZeroStopWithoutTheModel(t *testing.T) {
+	client, submits := withheldObjectiveServer(t, "0.00", `{"status":0,"choose_correct_num":null,"challenge_chooses_count":1}`)
+	provider := &fakeProvider{}
+	r, err := New(bank(t), provider, Config{MaxModelCalls: 3, MaxEvaluations: 3, Shared: &everyKeyShared{answer: "A"}}).Run(context.Background(), client, req(solver.ModeSubmit), nil)
+	if err != nil || r.Status != "score_withheld" || r.Source != "question_bank" || r.ModelCalls != 0 || provider.objectiveCalls.Load() != 0 || submits.Load() != 1 {
+		t.Fatalf("result=%+v err=%v model=%d submits=%d", r, err, provider.objectiveCalls.Load(), submits.Load())
 	}
 }

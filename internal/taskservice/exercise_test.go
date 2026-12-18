@@ -74,7 +74,10 @@ func (x *exerciseFake) ExerciseWriteGuard(ctx context.Context, c string, id int6
 	}
 	return p, nil
 }
-func (x *exerciseFake) SaveExerciseAnswer(_ context.Context, _ string, _ int64, a educoder.ExerciseAnswer) (*educoder.ExerciseAnswerAck, error) {
+func (x *exerciseFake) RereadExercisePaper(ctx context.Context, current *educoder.ExercisePaper) (*educoder.ExercisePaper, error) {
+	return x.ExercisePaper(ctx, current.Course, current.Exercise.ID)
+}
+func (x *exerciseFake) SaveExerciseAnswer(_ context.Context, _ string, _ int64, _ *educoder.ExercisePaper, a educoder.ExerciseAnswer) (*educoder.ExerciseAnswerAck, error) {
 	x.saves++
 	x.saved = append(x.saved, a)
 	return &educoder.ExerciseAnswerAck{Saved: true}, nil
@@ -83,7 +86,7 @@ func (x *exerciseFake) BeginExerciseCommit(context.Context, string, int64) (*edu
 	x.checks++
 	return &educoder.ExerciseCommitCheck{}, nil
 }
-func (x *exerciseFake) CommitExercise(context.Context, string, int64) (*educoder.ExerciseCommitResult, error) {
+func (x *exerciseFake) CommitExercise(context.Context, string, int64, *educoder.ExercisePaper) (*educoder.ExerciseCommitResult, error) {
 	x.commits++
 	if x.commitUnknown {
 		return nil, errors.New("transport unavailable")

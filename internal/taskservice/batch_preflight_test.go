@@ -16,8 +16,9 @@ import (
 	"educoder-cli/internal/solver"
 )
 
-// preflightHomework serves one homework whose levels all already hold a full
-// score, so a run exercises the preflight and nothing else. Each level's task
+// preflightHomework serves one homework whose levels already hold a full score,
+// except the unscored ones whose precheck fails, so a run exercises the
+// preflight and nothing else. Each level's task
 // read can be delayed or made to fail, and the fixture records how many reads
 // happened, in which order they completed, and how many overlapped.
 type preflightHomework struct {
@@ -28,6 +29,8 @@ type preflightHomework struct {
 	body     map[int]string
 	status   map[int]int
 	optional map[int]bool
+	// unscored levels hold no score yet.
+	unscored map[int]bool
 	// onRead runs on the server goroutine before a task read answers.
 	onRead func(position int)
 
@@ -38,7 +41,7 @@ type preflightHomework struct {
 }
 
 func newPreflightHomework(t *testing.T, levels int) *preflightHomework {
-	return &preflightHomework{t: t, levels: levels, delay: map[int]time.Duration{}, body: map[int]string{}, status: map[int]int{}, optional: map[int]bool{}}
+	return &preflightHomework{t: t, levels: levels, delay: map[int]time.Duration{}, body: map[int]string{}, status: map[int]int{}, optional: map[int]bool{}, unscored: map[int]bool{}}
 }
 
 func (h *preflightHomework) stats() (reads int, completed []int, peak int) {
@@ -70,7 +73,11 @@ func (h *preflightHomework) server() *httptest.Server {
 				if h.optional[p] {
 					required = "optional"
 				}
-				rows = append(rows, fmt.Sprintf(`{"challenge_id":%d,"challenge_name":%q,"status":%q,"challenge_score":"10","game_score":"10"}`, preflightChallengeID(p), preflightTitle(p), required))
+				score := "10"
+				if h.unscored[p] {
+					score = "0"
+				}
+				rows = append(rows, fmt.Sprintf(`{"challenge_id":%d,"challenge_name":%q,"status":%q,"challenge_score":"10","game_score":%q}`, preflightChallengeID(p), preflightTitle(p), required, score))
 			}
 			fmt.Fprintf(w, `{"data":{"challenge_settings":[%s]}}`, strings.Join(rows, ","))
 		case path == "/api/myshixuns/RUNTIME/challenges.json":
@@ -129,6 +136,7 @@ func TestPreflightKeepsRosterOrderWhenReadsCompleteOutOfOrder(t *testing.T) {
 	h.body[2] = batchChoiceJSON("G2", preflightTitle(2), preflightChallengeID(5), 8, 2)
 	h.delay[2] = 400 * time.Millisecond
 	h.status[4] = http.StatusInternalServerError
+	h.unscored[2], h.unscored[4] = true, true
 	got, err := h.run(context.Background())
 	if err != nil {
 		t.Fatalf("preflight err=%v batch=%+v", err, got)
@@ -204,6 +212,7 @@ func TestPreflightFailureDecisionsAreUnchanged(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newPreflightHomework(t, 3)
 			tc.prepare(h)
+			h.unscored[2] = true
 			got, err := h.run(context.Background())
 			if err != nil {
 				t.Fatalf("err=%v batch=%+v", err, got)
@@ -224,6 +233,21 @@ func TestPreflightFailureDecisionsAreUnchanged(t *testing.T) {
 				t.Fatalf("preflight issued %d task reads for %d levels", reads, tc.wantLevels)
 			}
 		})
+	}
+}
+
+// A level whose details could not be read is only set aside: the final read
+// still counts it done once Educoder shows it at full score (done by hand, or
+// by an earlier run), instead of failing the homework forever.
+func TestPrecheckFailedLevelAtFullScoreCountsAsDone(t *testing.T) {
+	h := newPreflightHomework(t, 3)
+	h.status[2] = http.StatusBadGateway
+	got, err := h.run(context.Background())
+	if err != nil || got.Status != "passed" || got.ReasonCode != "" || got.CompletedLevels != 3 || got.FailedLevels != 0 {
+		t.Fatalf("batch=%+v err=%v", got, err)
+	}
+	if got.Levels[1].Status != "passed" || got.Levels[1].ReasonCode != "" || got.Levels[1].Score != "10" {
+		t.Fatalf("level 2 = %+v", got.Levels[1])
 	}
 }
 
@@ -365,5 +389,26 @@ func TestPreflightTaskReadPanicIsReraisedOnTheCaller(t *testing.T) {
 	defer mu.Unlock()
 	if started > preflightTaskConcurrency {
 		t.Fatalf("preflight kept scheduling after a panic: %d reads started", started)
+	}
+}
+
+// Every way a homework stops names its reason, so a course batch never reports
+// a known stop as execution_failed (the reason a student cannot act on).
+func TestHomeworkStopsNameTheirReason(t *testing.T) {
+	h := newPreflightHomework(t, 2)
+	h.unscored[1] = true
+	server := h.server()
+	t.Cleanup(server.Close)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// Stopped after the preflight, before the first level runs.
+	report := func(p Progress) {
+		if p.Phase == "preflight" {
+			cancel()
+		}
+	}
+	got, err := New(bank(t), &fakeProvider{}, Config{}).RunHomework(ctx, educoder.New(server.URL), Request{Owner: "o", Course: "C", HomeworkID: 44, Mode: solver.ModeSubmit}, report)
+	if !errors.Is(err, context.Canceled) || got == nil || got.Status != "canceled" || got.ReasonCode != "canceled" {
+		t.Fatalf("batch=%+v err=%v", got, err)
 	}
 }

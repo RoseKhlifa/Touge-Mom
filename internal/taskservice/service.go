@@ -670,8 +670,10 @@ func (s *Service) runObjective(ctx context.Context, client *educoder.Client, req
 	var previous *answer.ObjectiveCandidate
 	var feedback []answer.Feedback
 	attemptHistory := newObjectiveAttemptHistory(s.cfg.ObjectiveMaxSubmissions)
-	// verifiedSubmitted marks that the first submission was the bank's answer
-	// that earned full marks for this exact snapshot.
+	// verifiedSubmitted marks that the first submission was answers already
+	// proven: the bank's full-score answer for this exact snapshot, or an
+	// answer confirmed for each question (locally or by the shared bank), which
+	// a repair would not be allowed to change anyway.
 	verifiedSubmitted := false
 	compactOutput := false
 	// answersOnly switches the remaining model calls of this run to the plain
@@ -776,6 +778,7 @@ func (s *Service) runObjective(ctx context.Context, client *educoder.Client, req
 		} else if attempt == 0 && fixedReady && len(fixedAnswers) == len(snapshot.Questions) && allObjectiveAnswersFixed(fixedAnswers) {
 			c = answer.ObjectiveCandidate{Kind: "objective", Answers: append([]string(nil), fixedAnswers...)}
 			r.Source = "question_bank"
+			verifiedSubmitted = true
 		} else if attempt == 0 && externalErr == nil {
 			c = external.Candidate
 			r.CandidateID = external.ID
@@ -1105,7 +1108,7 @@ func (s *Service) runObjective(ctx context.Context, client *educoder.Client, req
 			if allCorrect {
 				counted = fmt.Sprintf("平台判定 %d/%d 题全部正确，", submitted.Count, submitted.Count)
 			}
-			r.Diagnostics = append(r.Diagnostics, fmt.Sprintf("已提交这道题的满分答案，%s头歌只给了 %s / %s 分（可能是补交期的客观题不计分），没有再调用模型", counted, submitted.Score, submitted.MaxScore))
+			r.Diagnostics = append(r.Diagnostics, fmt.Sprintf("已提交确认过的答案，%s头歌只给了 %s / %s 分（可能是补交期的客观题不计分），没有再调用模型", counted, submitted.Score, submitted.MaxScore))
 			return r, nil
 		}
 		if submitted.ScoreKnown {

@@ -37,8 +37,11 @@ const (
 	// busyPause skips lookups while the bank sheds load or limits this
 	// client, unless it asks for a longer wait.
 	busyPause = 30 * time.Second
-	// statusInterval re-reads the bank's minimum client version.
+	// statusInterval re-reads the bank's minimum client version;
+	// tooOldInterval does while the bank refuses this version, so a lowered
+	// minimum lets the client work again soon, without a restart.
 	statusInterval = 6 * time.Hour
+	tooOldInterval = 10 * time.Minute
 	// maxPending bounds the outbox; the oldest reports go first.
 	maxPending = 2000
 	// maxAttempts drops a report the bank keeps refusing for a temporary
@@ -227,9 +230,10 @@ func (s *Sync) usable() bool {
 	return !s.state.TooOld && !s.now().Before(s.offlineUntil)
 }
 
-// observe records what a request's error says about the bank. A busy or
-// limiting bank pauses lookups only when a lookup met it: a report refused
-// for its own limit must not send the next levels to the paid model.
+// observe records what a request's error says about the bank. Only a lookup
+// that failed pauses the lookups: a level asked in that pause goes to the
+// student's paid model, so a report refused for its own limit, or one slow
+// upload of a large answer timing out, must not cost them that.
 func (s *Sync) observe(err error, lookup bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -248,7 +252,9 @@ func (s *Sync) observe(err error, lookup bool) {
 	case errors.Is(err, context.Canceled):
 	default:
 		s.state.Reachable = false
-		s.offlineUntil = s.now().Add(offlinePause)
+		if lookup {
+			s.offlineUntil = s.now().Add(offlinePause)
+		}
 	}
 }
 
@@ -355,7 +361,7 @@ func (s *Sync) countPending() {
 func (s *Sync) Run(ctx context.Context) {
 	var checked time.Time
 	for ctx.Err() == nil {
-		if s.now().Sub(checked) >= statusInterval {
+		if s.statusDue(checked) {
 			checked = s.now()
 			s.checkStatus(ctx)
 		}
@@ -378,6 +384,18 @@ func (s *Sync) Run(ctx context.Context) {
 	}
 }
 
+// statusDue says whether the bank's minimum version, last read at checked,
+// is to be read again.
+func (s *Sync) statusDue(checked time.Time) bool {
+	s.mu.Lock()
+	interval := statusInterval
+	if s.state.TooOld {
+		interval = tooOldInterval
+	}
+	s.mu.Unlock()
+	return s.now().Sub(checked) >= interval
+}
+
 func (s *Sync) checkStatus(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
 	defer cancel()
@@ -386,11 +404,18 @@ func (s *Sync) checkStatus(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	if cmp, ok := cloudbank.CompareVersions(s.version, status.MinimumVersion); status.MinimumVersion != "" && ok && cmp < 0 {
-		s.mu.Lock()
-		s.state.TooOld, s.state.MinimumVersion = true, status.MinimumVersion
-		s.mu.Unlock()
+	// The bank's minimum version decides both ways: a client it refused works
+	// again, without a restart, once the minimum is lowered.
+	cmp, ok := cloudbank.CompareVersions(s.version, status.MinimumVersion)
+	tooOld := status.MinimumVersion != "" && ok && cmp < 0
+	s.mu.Lock()
+	s.state.TooOld = tooOld
+	if tooOld {
+		s.state.MinimumVersion = status.MinimumVersion
+	} else {
+		s.state.MinimumVersion = ""
 	}
+	s.mu.Unlock()
 }
 
 // sendOne sends the oldest due report, if any, and says how long to wait

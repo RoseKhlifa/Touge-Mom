@@ -352,9 +352,6 @@ func (a *App) route(w http.ResponseWriter, r *http.Request) {
 				a.server.Store().Delete(before)
 			}
 			if client, now, ok := a.current(); ok {
-				if signed && accountID(now) != accountID(user) {
-					a.leftBehind(user)
-				}
 				a.keepSignIn(client, now, choice)
 			}
 		}
@@ -453,10 +450,34 @@ type backgroundView struct {
 	NoticesOff bool `json:"notices_off,omitempty"`
 }
 
+// view is what the settings page shows. Only the settings are read under
+// the lock; the accounts, the spending and the rest are read after it, so a
+// slow read of the disk keeps no other request waiting.
 func (a *App) view() settingsView {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.viewLocked()
+	key, s := a.modelKey, a.settings
+	a.mu.Unlock()
+	view := settingsView{
+		Mode: "local", Version: buildinfo.Current(), DataDir: a.dir, SecretStore: a.secrets.Kind(),
+		Model:         newModelView(key, s),
+		UploadAnswers: !s.UploadAnswersOff, FirstRunAcknowledged: s.FirstRunAcknowledged,
+		Accounts:   a.accountViews(),
+		Spending:   a.spending(s),
+		AutoUpdate: !s.AutoUpdateOff,
+	}
+	if a.cloud != nil {
+		state := a.cloud.State()
+		view.Cloud = &state
+	}
+	if a.updates != nil {
+		status := a.updates.Status()
+		view.Update = &status
+	}
+	if a.background {
+		view.Background = &backgroundView{Notify: !s.NotifyOff, KeepAwake: !s.KeepAwakeOff, CloseToTray: !s.CloseToTrayOff,
+			NoticesOff: a.noticesOff != nil && a.noticesOff()}
+	}
+	return view
 }
 
 // keyHint shows only enough of a key to recognise it.
@@ -500,14 +521,22 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "不能同时填写和清除 API key")
 		return
 	}
+	if status, refusal := a.changeSettings(input); refusal != nil {
+		writeError(w, status, refusal.Code, refusal.Message)
+		return
+	}
+	writeJSON(w, http.StatusOK, a.view())
+}
+
+// changeSettings applies a change of the settings, or says why it refuses it.
+func (a *App) changeSettings(input settingsUpdate) (int, *apiError) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	key, next := a.modelKey, a.settings
 	if input.APIKey != nil {
 		value := strings.TrimSpace(*input.APIKey)
 		if !validAPIKey(value) {
-			writeError(w, http.StatusBadRequest, "INVALID_API_KEY", apiKeyMessage)
-			return
+			return http.StatusBadRequest, &apiError{Code: "INVALID_API_KEY", Message: apiKeyMessage}
 		}
 		key = value
 	}
@@ -517,16 +546,14 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 	if input.ModelBaseURL != nil {
 		value := normalizeBaseURL(*input.ModelBaseURL)
 		if value != "" && !validBaseURL(value) {
-			writeError(w, http.StatusBadRequest, "INVALID_BASE_URL", baseURLMessage)
-			return
+			return http.StatusBadRequest, &apiError{Code: "INVALID_BASE_URL", Message: baseURLMessage}
 		}
 		next.ModelBaseURL = value
 	}
 	if input.Model != nil {
 		value := strings.TrimSpace(*input.Model)
 		if !validModelName(value) {
-			writeError(w, http.StatusBadRequest, "INVALID_MODEL", "模型名不对：最多 200 个字符，不能有空格")
-			return
+			return http.StatusBadRequest, &apiError{Code: "INVALID_MODEL", Message: "模型名不对：最多 200 个字符，不能有空格"}
 		}
 		next.Model = value
 	}
@@ -534,8 +561,7 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 	// Settings that already lacked it (from an earlier version) can still
 	// be changed in other ways; the page asks for the model.
 	if (input.ModelBaseURL != nil || input.Model != nil) && !modelChosen(next) {
-		writeError(w, http.StatusBadRequest, "MODEL_REQUIRED", modelNameMessage)
-		return
+		return http.StatusBadRequest, &apiError{Code: "MODEL_REQUIRED", Message: modelNameMessage}
 	}
 	for _, price := range []struct {
 		value *int64
@@ -545,8 +571,7 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if !validModelPrice(*price.value) {
-			writeError(w, http.StatusBadRequest, "INVALID_MODEL_PRICE", "模型价格无效：请填每百万 token 0 到 10000 元")
-			return
+			return http.StatusBadRequest, &apiError{Code: "INVALID_MODEL_PRICE", Message: "模型价格无效：请填每百万 token 0 到 10000 元"}
 		}
 		*price.field = *price.value
 	}
@@ -577,8 +602,7 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if !validSpendLimit(*limit.value) {
-			writeError(w, http.StatusBadRequest, "INVALID_SPEND_LIMIT", "花费上限无效：请填 0 到 10000 元之间的金额，空着表示不限")
-			return
+			return http.StatusBadRequest, &apiError{Code: "INVALID_SPEND_LIMIT", Message: "花费上限无效：请填 0 到 10000 元之间的金额，空着表示不限"}
 		}
 		*limit.field = *limit.value
 	}
@@ -587,8 +611,7 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 	// fails, switch back, so the page never shows a key the service does not use.
 	if modelChanged {
 		if err := a.runtime.SetModel(runtimeModel(key, next)); err != nil {
-			writeError(w, http.StatusInternalServerError, "MODEL_SETUP_FAILED", "模型设置未能生效")
-			return
+			return http.StatusInternalServerError, &apiError{Code: "MODEL_SETUP_FAILED", Message: "模型设置未能生效"}
 		}
 	}
 	revert := func() {
@@ -605,15 +628,13 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			revert()
-			writeError(w, http.StatusInternalServerError, "SECRET_STORE_FAILED", "保存到系统钥匙串失败")
-			return
+			return http.StatusInternalServerError, &apiError{Code: "SECRET_STORE_FAILED", Message: "保存到系统钥匙串失败"}
 		}
 	}
 	if next != a.settings {
 		if err := saveSettings(a.dir, next); err != nil {
 			revert()
-			writeError(w, http.StatusInternalServerError, "SETTINGS_SAVE_FAILED", "保存设置失败")
-			return
+			return http.StatusInternalServerError, &apiError{Code: "SETTINGS_SAVE_FAILED", Message: "保存设置失败"}
 		}
 	}
 	a.modelKey, a.settings = key, next
@@ -622,31 +643,7 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 	if a.updates != nil {
 		a.updates.SetAuto(!next.AutoUpdateOff)
 	}
-	writeJSON(w, http.StatusOK, a.viewLocked())
-}
-
-func (a *App) viewLocked() settingsView {
-	view := settingsView{
-		Mode: "local", Version: buildinfo.Current(), DataDir: a.dir, SecretStore: a.secrets.Kind(),
-		Model:         newModelView(a.modelKey, a.settings),
-		UploadAnswers: !a.settings.UploadAnswersOff, FirstRunAcknowledged: a.settings.FirstRunAcknowledged,
-		Accounts:   a.accountViews(),
-		Spending:   a.spending(a.settings),
-		AutoUpdate: !a.settings.AutoUpdateOff,
-	}
-	if a.cloud != nil {
-		state := a.cloud.State()
-		view.Cloud = &state
-	}
-	if a.updates != nil {
-		status := a.updates.Status()
-		view.Update = &status
-	}
-	if a.background {
-		view.Background = &backgroundView{Notify: !a.settings.NotifyOff, KeepAwake: !a.settings.KeepAwakeOff, CloseToTray: !a.settings.CloseToTrayOff,
-			NoticesOff: a.noticesOff != nil && a.noticesOff()}
-	}
-	return view
+	return http.StatusOK, nil
 }
 
 func validAPIKey(value string) bool {

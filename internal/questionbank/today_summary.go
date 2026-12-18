@@ -27,9 +27,17 @@ var serviceDayLocation = time.FixedZone("Asia/Shanghai", 8*60*60)
 
 // Verification time, rather than a mutable job update time, is the selection
 // key. These indexes bound the shared daily/cumulative read to its service day.
+//
+// The last two serve the bank's lookups: each answer to a problem reads its
+// evaluations by solution_id, and each objective answer's latest
+// verification is found by answer_hash. Without them every lookup scanned
+// the whole table once per answer, slower as the tables grow (audit of
+// 2026-12-17: 2626 evaluations on the hosted service).
 const todaySummarySchema = `
 CREATE INDEX IF NOT EXISTS objective_verifications_completed_at ON objective_verifications(created_at);
 CREATE INDEX IF NOT EXISTS verifications_completed_at ON verifications(created_at);
+CREATE INDEX IF NOT EXISTS verifications_solution ON verifications(solution_id,id);
+CREATE INDEX IF NOT EXISTS objective_answers_hash ON objective_answers(answer_hash);
 `
 
 type completionTarget struct {

@@ -8,8 +8,8 @@
 //	go run .
 //
 // The packages in build/ embed the interface, ui/dist (-tags bundle), and drop
-// Wails' development tools (-tags production). -web picks another build,
-// such as the workbench in web/ for comparison.
+// Wails' development tools (-tags production). -web picks another build of
+// the interface.
 package main
 
 import (
@@ -327,7 +327,8 @@ func run(webDir, dataDir string) error {
 		}
 	}
 	// This copy holds the single-instance lock now, so nothing it sweeps is
-	// in use.
+	// in use, and the log it starts over is its own.
+	logs.trim()
 	if target, err := updateTarget(); err == nil {
 		sweepUpdateLeftovers(target)
 		recordInstalledVersion(buildinfo.Current())

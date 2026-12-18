@@ -112,7 +112,8 @@ type savedAccount struct {
 	// Auto signs the account in when the program starts, if it was the last
 	// one used.
 	Auto bool `json:"auto,omitempty"`
-	// Cookies is the sign-in, kept while Password or Auto is.
+	// Cookies is the sign-in, kept while Password is, for switching back, and
+	// while Auto is as long as the account is the last one used (tidy).
 	Cookies []educoder.SavedCookie `json:"cookies,omitempty"`
 	UsedAt  time.Time              `json:"used_at"`
 }
@@ -142,6 +143,19 @@ func (b *accountBook) front(user educoder.User) *savedAccount {
 		b.Accounts = b.Accounts[:maxAccounts]
 	}
 	return &b.Accounts[0]
+}
+
+// tidy drops the sign-ins the list no longer keeps. An account with a
+// remembered password keeps its sign-in, to switch back to it. One that signs
+// in by itself keeps it while it is the last one used, which is the one that
+// signs in at the next start: the window leaving it for another account that
+// never signs in leaves it so. Any other signs in with its password again.
+func (b *accountBook) tidy() {
+	for i := range b.Accounts {
+		if entry := &b.Accounts[i]; entry.Password == "" && (!entry.Auto || i > 0) {
+			entry.Cookies = nil
+		}
+	}
 }
 
 // accountID names an account by its Educoder user ID, which never changes.
@@ -310,6 +324,7 @@ func (a *App) saveBookLocked() bool {
 		}
 		return true
 	}
+	a.login.book.tidy()
 	plain, err := json.Marshal(a.login.book)
 	if err != nil {
 		return false
@@ -504,36 +519,14 @@ func (a *App) unkeep(client *educoder.Client, user educoder.User) {
 }
 
 // leave signs the window out of its account without signing the account out,
-// so that another can sign in. An account with a remembered password keeps
-// its sign-in for switching back; one without signs in again with its
-// password, so its sign-in is dropped. Its automatic sign-in stays as chosen.
+// so that another can sign in. What is kept for the account stays: it is
+// still the last one used, and signs in by itself at the next start if the
+// student chose so, until another account signs in (accountBook.front).
 func (a *App) leave() {
 	a.saveLogin()
-	if _, user, ok := a.current(); ok {
-		a.leftBehind(user)
-	}
 	if id := a.window.cookie(web.SessionCookieName); id != "" {
 		a.server.Store().Delete(id)
 		a.window.dropCookie(web.SessionCookieName)
-	}
-}
-
-// leftBehind is what the window leaving an account for another does to it:
-// without a remembered password it signs in again with its password, so its
-// sign-in is not kept.
-func (a *App) leftBehind(user educoder.User) {
-	if !a.remembering() {
-		return
-	}
-	a.login.mu.Lock()
-	defer a.login.mu.Unlock()
-	book, ok := a.bookLocked()
-	if !ok {
-		return
-	}
-	if i := book.find(accountID(user)); i >= 0 && book.Accounts[i].Password == "" && len(book.Accounts[i].Cookies) > 0 {
-		book.Accounts[i].Cookies = nil
-		a.saveBookLocked()
 	}
 }
 
@@ -621,9 +614,6 @@ func (a *App) useAccount(ctx context.Context, id string, change accountChange) (
 		return useUnreachable, ""
 	}
 	a.saveLogin() // the account the window leaves
-	if _, left, ok := a.current(); ok && accountID(left) != id {
-		a.leftBehind(left)
-	}
 	if old := a.window.cookie(web.SessionCookieName); old != "" && old != cookie.Value {
 		a.server.Store().Delete(old)
 	}

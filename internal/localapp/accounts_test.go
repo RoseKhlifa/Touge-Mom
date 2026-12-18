@@ -346,9 +346,9 @@ func TestSwitchingTakesARememberedPasswordAndAsksForAnyOther(t *testing.T) {
 	if app.server.Store().Len() != 1 {
 		t.Fatal("the account the window left still has a session")
 	}
-	// 学生乙 remembers no password, so leaving it dropped its sign-in, and
-	// switching back asks for the password; it still signs in by itself
-	// once it is the last account used again.
+	// 学生乙 remembers no password and is no longer the last account used, so
+	// its sign-in was dropped, and switching back asks for the password; it
+	// still signs in by itself once it is the last account used again.
 	if accounts = accountsOf(t, app); accounts[0].Name != "学生甲" || !accounts[0].Current || accounts[1].Current || accounts[1].Session || !accounts[1].Auto {
 		t.Fatalf("accounts after switching = %+v", accounts)
 	}
@@ -357,6 +357,41 @@ func TestSwitchingTakesARememberedPasswordAndAsksForAnyOther(t *testing.T) {
 	}
 	if r := useAccount(t, app, "4567899"); r.Status != http.StatusNotFound || signedInAs(t, app) != "" {
 		t.Fatalf("switching to an account not in the list = %d %s", r.Status, r.Body)
+	}
+}
+
+// The window leaving an account to sign in as another keeps what is kept for
+// it: until another account signs in, it is still the last one used, and
+// signs in by itself at the next start without a remembered password.
+func TestLeavingAnAccountKeepsItsAutomaticSignIn(t *testing.T) {
+	service := newFakeEducoder()
+	server := httptest.NewServer(service)
+	defer server.Close()
+	dir, keys := t.TempDir(), newTestKeychain()
+	first, quit := openSignIn(t, dir, keys, server.URL)
+	signIn(t, first)
+	// The student goes to sign in as another account, then quits instead.
+	leave(t, first)
+	if accounts := accountsOf(t, first); len(accounts) != 1 || accounts[0].Current || !accounts[0].Session || !accounts[0].Auto {
+		t.Fatalf("accounts after leaving = %+v", accounts)
+	}
+	quit()
+
+	second, quit := openSignIn(t, dir, keys, server.URL)
+	if got := resumeStatus(t, second); got != resumeResumed || signedInAs(t, second) != "学生甲" || service.count() != 1 {
+		t.Fatalf("resume after leaving = %q, %d password sign-ins", got, service.count())
+	}
+	// Another account signs in: 学生甲, without a remembered password, signs
+	// in with it again, and the next start signs in nobody by itself.
+	leave(t, second)
+	signInAs(t, second, "student02", "other-secret", map[string]string{autoSignInHeader: "0"})
+	if accounts := accountsOf(t, second); len(accounts) != 2 || accounts[0].Name != "学生乙" || accounts[1].Name != "学生甲" || accounts[1].Session {
+		t.Fatalf("accounts after another signed in = %+v", accounts)
+	}
+	quit()
+	third, _ := openSignIn(t, dir, keys, server.URL)
+	if got := resumeStatus(t, third); got != resumeNone || signedInAs(t, third) != "" {
+		t.Fatalf("resume after another account signed in = %q", got)
 	}
 }
 

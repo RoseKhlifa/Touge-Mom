@@ -37,35 +37,6 @@ export interface Course {
   ended?: boolean;
 }
 
-export interface DailyServiceSummary {
-  date: string;
-  timezone: 'Asia/Shanghai';
-  completed_students: number;
-  completed_questions: number;
-  total_served_students: number;
-  total_completed_questions: number;
-}
-
-export type TicketCategory = 'task' | 'account' | 'data' | 'suggestion' | 'other';
-export type TicketStatus = 'open' | 'processing' | 'resolved' | 'closed';
-export interface SupportTicket {
-  id: string;
-  subject: string;
-  category: TicketCategory;
-  status: TicketStatus;
-  created_at: string;
-  updated_at: string;
-  message_count: number;
-  last_author_role: 'user' | 'admin';
-  user?: { name: string };
-}
-export interface TicketMessage { id: string; author_role: 'user' | 'admin'; body: string; created_at: string }
-export interface SupportTicketDetail { ticket: SupportTicket; messages: TicketMessage[] }
-export interface TicketList { items: SupportTicket[]; next_cursor: string; limit: number }
-export interface TicketListOptions { limit?: number; cursor?: string; status?: TicketStatus }
-export interface TicketCreateRequest { subject: string; category: TicketCategory; body: string; idempotency_key: string }
-export interface TicketReplyRequest { body: string; idempotency_key: string }
-
 export interface QuestionBankSummary {
   objective_questions: number;
   programming_problems: number;
@@ -141,8 +112,6 @@ export interface EnteredTask {
   url?: string;
 }
 
-export type View = 'login' | 'courses' | 'homeworks';
-
 export type JobMode = 'generate_only' | 'selftest' | 'submit';
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'canceled' | 'uncertain' | 'interrupted' | 'waiting' | 'processing' | 'support' | 'completed' | 'submitted' | 'awaiting_review' | 'graded';
 export interface JobRequest {
@@ -162,24 +131,6 @@ export interface CollectionJobRequest {
   homework_id?: 0;
   game?: '';
   idempotency_key?: string;
-}
-export interface CollectionSummary {
-  reused_levels?: number;
-  reused_questions?: number;
-  reused_homeworks?: number;
-  courses?: number;
-  homeworks?: number;
-  levels?: number;
-  collected?: number;
-  duplicates?: number;
-  skipped?: number;
-  unconfirmed?: number;
-  failed?: number;
-  limit_reached?: boolean;
-  stop_reason?: string;
-  scan_complete?: boolean;
-  scan_exhausted?: boolean;
-  reasons?: Record<string, number>;
 }
 export interface AnswerJob {
   id: string;
@@ -278,59 +229,6 @@ export interface JobCapacity {
   model_configured: boolean;
 }
 export interface JobList { jobs: AnswerJob[]; capacity?: JobCapacity }
-
-export interface AdminUser {
-  id: string | number;
-  upstream_id?: number;
-  name: string;
-  login: string;
-  role?: string;
-  status: string;
-  last_login_at?: string;
-  updated_at?: string;
-}
-export interface AdminAudit {
-  id?: number;
-  actor_id?: number | string;
-  action?: string;
-  target_id?: string | number;
-  created_at?: string;
-  outcome?: string;
-}
-export interface AdminJobContext {
-  user?: { id?: string | number; name?: string; login?: string; linked?: boolean };
-  course?: { identifier?: string; name?: string };
-  homework?: { id?: number; name?: string };
-  exercise?: { id?: number; name?: string };
-  level?: { title?: string; position?: number; score?: string; max_score?: string };
-  scope_label?: string;
-  progress?: HomeworkProgress;
-  summary?: { stop_reason?: string; pending_homeworks?: number; reason?: string; reason_code?: string; message?: string; diagnostics?: string[]; progress_label?: string; attention_homeworks?: Array<{ id?: number; name?: string; course_identifier?: string; course_name?: string; reason?: string; reason_code?: string; diagnostics?: string[]; level_title?: string; level_position?: number }> };
-}
-export type AdminJobAction = 'retry' | 'cancel';
-export interface AdminJob extends AnswerJob { owner_id?: string | number; owner?: string; context?: AdminJobContext }
-export type AdminOverview = Record<string, unknown>;
-
-export interface AppState {
-  view: View;
-  user: User | null;
-  courses: Course[];
-  activeCourse: Course | null;
-  homeworks: Homework[];
-  loading: boolean;
-  error: ApiError | null;
-  taskLoadingId: number | null;
-  enteredTask: EnteredTask | null;
-  drawerOpen: boolean;
-  filter: string;
-  jobs: AnswerJob[];
-  jobCapacity: JobCapacity | null;
-  jobsLoading: boolean;
-  jobsError: string | null;
-  creatingJob: boolean;
-  cancelingJobs: string[];
-  jobMode: JobMode;
-}
 
 /** The desktop client's settings, kept on the student's own computer. */
 export interface LocalSettings {

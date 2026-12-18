@@ -1,6 +1,6 @@
 {
   "name": "educoder-workbench",
-  "version": "0.1.221",
+  "version": "0.1.222",
   "private": true,
   "type": "module",
   "description": "Browser TypeScript workbench for the Go Educoder service",
@@ -9,7 +9,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.web.json",
-    "test": "npm run build && node web/check.mjs && npm run ui:test && npm run ui:build",
+    "test": "npm run build && node --test \"web/*.check.mjs\" && npm run ui:test && npm run ui:build",
     "typecheck": "tsc --noEmit -p tsconfig.web.json && npm run ui:typecheck",
     "web:build": "npm run build",
     "web:check": "npm test",

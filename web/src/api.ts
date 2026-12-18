@@ -1,9 +1,7 @@
 import type {
   ApiError,
-  AdminUser, AdminAudit, AdminJob, AdminOverview,
   AnswerJob,
   Course,
-  DailyServiceSummary,
   Exercise,
   EnteredTask,
   Homework,
@@ -11,7 +9,6 @@ import type {
   JobRequest,
   AccountChange, LocalAccount, LocalBackground, LocalHistory, LocalModel, LocalSettings, LocalSettingsUpdate, LocalUpdate, LocalUpdateState, ModelList, ModelTestResult, QuestionSpending, ReleaseHistoryEntry, ResumeStatus, SignInChoice, SpendingCall,
   QuestionBankSummary,
-  SupportTicket, SupportTicketDetail, TicketCategory, TicketStatus, TicketList, TicketListOptions, TicketCreateRequest, TicketReplyRequest,
   User,
 } from './types.js';
 
@@ -38,11 +35,6 @@ type Raw = Record<string, unknown>;
 
 function asRecord(value: unknown): Raw {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Raw : {};
-}
-
-function normalizeAdminJob(value: unknown): AdminJob {
-  const job = asRecord(value);
-  return { ...job, can_retry: job.can_retry === true } as unknown as AdminJob;
 }
 
 function text(value: unknown, fallback = ''): string {
@@ -249,71 +241,6 @@ function normalizeCourse(value: unknown): Course {
   };
 }
 
-function normalizeDailyServiceSummary(value: unknown): DailyServiceSummary {
-  const item = asRecord(value);
-  const date = typeof item.date === 'string' ? item.date : '';
-  const parsed = /^\d{4}-\d{2}-\d{2}$/.test(date) ? new Date(`${date}T00:00:00Z`) : null;
-  const validDate = parsed && Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;
-  const students = count(item.completed_students);
-  const questions = count(item.completed_questions);
-  const totalStudents = count(item.total_served_students);
-  const totalQuestions = count(item.total_completed_questions);
-  if (!validDate || item.timezone !== 'Asia/Shanghai' || students === undefined || questions === undefined
-    || totalStudents === undefined || totalQuestions === undefined || totalStudents < students || totalQuestions < questions) {
-    throw new ApiRequestError('今日服务概况暂时不可用，请稍后重试', 200, 'INVALID_RESPONSE');
-  }
-  return { date, timezone: 'Asia/Shanghai', completed_students: students, completed_questions: questions,
-    total_served_students: totalStudents, total_completed_questions: totalQuestions };
-}
-
-const ticketCategories = new Set(['task', 'account', 'data', 'suggestion', 'other']);
-const ticketStatuses = new Set(['open', 'processing', 'resolved', 'closed']);
-function invalidTicketResponse(): never { throw new ApiRequestError('反馈工单暂时不可用，请稍后重试', 200, 'INVALID_RESPONSE'); }
-function ticketString(value: unknown, maxLength = 10000): string {
-  if (typeof value !== 'string' || !value.trim() || value.length > maxLength) return invalidTicketResponse();
-  return value;
-}
-function ticketDate(value: unknown): string {
-  const date = ticketString(value, 64);
-  if (!/^\d{4}-\d{2}-\d{2}T/.test(date) || !Number.isFinite(Date.parse(date))) return invalidTicketResponse();
-  return date;
-}
-function normalizeTicket(value: unknown, admin: boolean): SupportTicket {
-  const item = asRecord(value);
-  const id = ticketString(item.id, 256), subject = ticketString(item.subject, 500);
-  if (typeof item.category !== 'string' || !ticketCategories.has(item.category)
-    || typeof item.status !== 'string' || !ticketStatuses.has(item.status)
-    || count(item.message_count) === undefined || (item.last_author_role !== 'user' && item.last_author_role !== 'admin')) return invalidTicketResponse();
-  const result: SupportTicket = { id, subject, category: item.category as TicketCategory, status: item.status as TicketStatus,
-    created_at: ticketDate(item.created_at), updated_at: ticketDate(item.updated_at), message_count: item.message_count as number,
-    last_author_role: item.last_author_role as 'user' | 'admin' };
-  if (admin && item.user !== undefined) result.user = { name: ticketString(asRecord(item.user).name, 500) };
-  return result;
-}
-function normalizeTicketList(value: unknown, admin: boolean): TicketList {
-  const item = asRecord(value);
-  if (!Array.isArray(item.items) || typeof item.next_cursor !== 'string' || item.next_cursor.length > 2048
-    || count(item.limit) === undefined || (item.limit as number) < 1 || (item.limit as number) > 100) return invalidTicketResponse();
-  return { items: item.items.map(value => normalizeTicket(value, admin)), next_cursor: item.next_cursor, limit: item.limit as number };
-}
-function normalizeTicketDetail(value: unknown, admin: boolean): SupportTicketDetail {
-  const item = asRecord(value);
-  if (!Array.isArray(item.messages)) return invalidTicketResponse();
-  return { ticket: normalizeTicket(item.ticket, admin), messages: item.messages.map(value => {
-    const message = asRecord(value);
-    if (message.author_role !== 'user' && message.author_role !== 'admin') return invalidTicketResponse();
-    return { id: ticketString(message.id, 256), body: ticketString(message.body, 30000),
-      author_role: message.author_role, created_at: ticketDate(message.created_at) };
-  }) };
-}
-function ticketQuery(options: TicketListOptions): string {
-  const query = new URLSearchParams();
-  if (options.limit !== undefined) query.set('limit', String(options.limit));
-  if (options.cursor) query.set('cursor', options.cursor);
-  if (options.status) query.set('status', options.status);
-  return query.size ? `?${query}` : '';
-}
-
 function normalizeQuestionBankSummary(value: unknown): QuestionBankSummary {
   const item = asRecord(value);
   const objective = item.objective_questions;
@@ -458,7 +385,6 @@ export interface EducoderApi {
   logout(): Promise<void>;
   courses(): Promise<Course[]>;
   questionBankSummary(): Promise<QuestionBankSummary>;
-  todayServiceSummary(): Promise<DailyServiceSummary>;
   /** Desktop client only: settings kept on the student's computer. */
   localSettings(): Promise<LocalSettings>;
   updateLocalSettings(update: LocalSettingsUpdate): Promise<LocalSettings>;
@@ -503,23 +429,6 @@ export interface EducoderApi {
   createJob(request: JobRequest): Promise<AnswerJob>;
   cancelJob(id: string): Promise<AnswerJob>;
   retryJob(id: string): Promise<AnswerJob>;
-  adminOverview(): Promise<AdminOverview>;
-  adminUsers(): Promise<AdminUser[]>;
-  adminJobs(): Promise<AdminJob[]>;
-  adminJob(id: string): Promise<AdminJob>;
-  adminAudit(): Promise<AdminAudit[]>;
-  adminUserStatus(id: string | number, status: 'active' | 'disabled'): Promise<void>;
-  adminCancelJob(id: string): Promise<void>;
-  adminRetryJob(id: string): Promise<AdminJob>;
-  tickets(options?: TicketListOptions): Promise<TicketList>;
-  ticket(id: string): Promise<SupportTicketDetail>;
-  createTicket(input: TicketCreateRequest): Promise<SupportTicketDetail>;
-  replyTicket(id: string, input: TicketReplyRequest): Promise<SupportTicketDetail>;
-  setTicketStatus(id: string, status: 'open' | 'closed'): Promise<SupportTicketDetail>;
-  adminTickets(options?: TicketListOptions): Promise<TicketList>;
-  adminTicket(id: string): Promise<SupportTicketDetail>;
-  adminReplyTicket(id: string, input: TicketReplyRequest): Promise<SupportTicketDetail>;
-  adminSetTicketStatus(id: string, status: TicketStatus): Promise<SupportTicketDetail>;
 }
 
 export interface BrowserApiOptions {
@@ -556,7 +465,8 @@ export class BrowserApi implements EducoderApi {
     this.onAssetRevisionChange?.(revision);
   }
 
-  private async request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  /** request calls the service; the hosted website's own API (hosted-api.ts) builds on it. */
+  protected async request<T>(path: string, options: RequestInit = {}): Promise<T> {
     const response = await fetch(`${this.baseUrl}${path}`, {
       ...options,
       credentials: 'include',
@@ -630,10 +540,6 @@ export class BrowserApi implements EducoderApi {
 
   async questionBankSummary(): Promise<QuestionBankSummary> {
     return normalizeQuestionBankSummary(await this.request<unknown>('/api/question-bank/summary'));
-  }
-
-  async todayServiceSummary(): Promise<DailyServiceSummary> {
-    return normalizeDailyServiceSummary(await this.request<unknown>('/api/service/today-summary'));
   }
 
   async localSettings(): Promise<LocalSettings> {
@@ -731,77 +637,8 @@ export class BrowserApi implements EducoderApi {
   async retryJob(id: string): Promise<AnswerJob> {
     return this.request<AnswerJob>(`/api/jobs/${encodeURIComponent(id)}/retry`, { method: 'POST', body: '{}' });
   }
-  async adminRetryJob(id: string): Promise<AdminJob> {
-    return normalizeAdminJob(await this.request<unknown>(`/api/admin/jobs/${encodeURIComponent(id)}/retry`, { method: 'POST', body: '{}' }));
-  }
   async cancelJob(id: string): Promise<AnswerJob> {
     return this.request<AnswerJob>(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
-  }
-
-  async adminOverview(): Promise<AdminOverview> { return this.request<AdminOverview>('/api/admin/overview'); }
-  async adminUsers(): Promise<AdminUser[]> {
-    const value = await this.request<unknown>('/api/admin/users');
-    const row = asRecord(value); return (Array.isArray(value) ? value : row.users ?? row.items ?? []) as AdminUser[];
-  }
-  async adminJobs(): Promise<AdminJob[]> {
-    const value = await this.request<unknown>('/api/admin/jobs');
-    const row = asRecord(value), items = Array.isArray(value) ? value : row.jobs ?? row.items ?? [];
-    return (Array.isArray(items) ? items : []).map(normalizeAdminJob);
-  }
-  // The admin list projection omits per-level rows; one job carries them.
-  async adminJob(id: string): Promise<AdminJob> {
-    return normalizeAdminJob(await this.request<unknown>(`/api/admin/jobs/${encodeURIComponent(id)}`));
-  }
-  async adminAudit(): Promise<AdminAudit[]> {
-    const value = await this.request<unknown>('/api/admin/audit');
-    const row = asRecord(value); return (Array.isArray(value) ? value : row.audit ?? row.events ?? row.items ?? []) as AdminAudit[];
-  }
-  async adminUserStatus(id: string | number, status: 'active' | 'disabled'): Promise<void> {
-    await this.request(`/api/admin/users/${encodeURIComponent(id)}/status`, { method: 'POST', body: JSON.stringify({ status }) });
-  }
-  async adminCancelJob(id: string): Promise<void> {
-    await this.request(`/api/admin/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
-  }
-
-  async tickets(options: TicketListOptions = {}): Promise<TicketList> {
-    return normalizeTicketList(await this.request<unknown>(`/api/tickets${ticketQuery(options)}`), false);
-  }
-  async ticket(id: string): Promise<SupportTicketDetail> {
-    return normalizeTicketDetail(await this.request<unknown>(`/api/tickets/${encodeURIComponent(id)}`), false);
-  }
-  async createTicket(input: TicketCreateRequest): Promise<SupportTicketDetail> {
-    const { subject, category, body, idempotency_key } = input;
-    return normalizeTicketDetail(await this.request<unknown>('/api/tickets', {
-      method: 'POST', body: JSON.stringify({ subject, category, body, idempotency_key }),
-    }), false);
-  }
-  async replyTicket(id: string, input: TicketReplyRequest): Promise<SupportTicketDetail> {
-    const { body, idempotency_key } = input;
-    return normalizeTicketDetail(await this.request<unknown>(`/api/tickets/${encodeURIComponent(id)}/messages`, {
-      method: 'POST', body: JSON.stringify({ body, idempotency_key }),
-    }), false);
-  }
-  async setTicketStatus(id: string, status: 'open' | 'closed'): Promise<SupportTicketDetail> {
-    return normalizeTicketDetail(await this.request<unknown>(`/api/tickets/${encodeURIComponent(id)}/status`, {
-      method: 'POST', body: JSON.stringify({ status }),
-    }), false);
-  }
-  async adminTickets(options: TicketListOptions = {}): Promise<TicketList> {
-    return normalizeTicketList(await this.request<unknown>(`/api/admin/tickets${ticketQuery(options)}`), true);
-  }
-  async adminTicket(id: string): Promise<SupportTicketDetail> {
-    return normalizeTicketDetail(await this.request<unknown>(`/api/admin/tickets/${encodeURIComponent(id)}`), true);
-  }
-  async adminReplyTicket(id: string, input: TicketReplyRequest): Promise<SupportTicketDetail> {
-    const { body, idempotency_key } = input;
-    return normalizeTicketDetail(await this.request<unknown>(`/api/admin/tickets/${encodeURIComponent(id)}/messages`, {
-      method: 'POST', body: JSON.stringify({ body, idempotency_key }),
-    }), true);
-  }
-  async adminSetTicketStatus(id: string, status: TicketStatus): Promise<SupportTicketDetail> {
-    return normalizeTicketDetail(await this.request<unknown>(`/api/admin/tickets/${encodeURIComponent(id)}/status`, {
-      method: 'POST', body: JSON.stringify({ status }),
-    }), true);
   }
 }
 

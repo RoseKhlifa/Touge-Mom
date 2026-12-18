@@ -108,28 +108,6 @@ function historyReasonText(reason?: string): string {
   return historyReasons[code] ?? progressReasons[code] ?? historyReasons.service_followup;
 }
 
-// internalReasonLabels are the operator vocabulary: exact execution codes
-// with their Chinese explanations. Only the admin views use them.
-export const internalReasonLabels: Record<string, string> = {
-  public_contract_conflict: '题面要求与公开评测样例存在明确矛盾，已停止无效生成，请课程方核对题目配置', context_unavailable: '公开调用代码读取未确认，已暂停模型生成，请核对读取诊断',
-  answer_readback_unconfirmed: '保存后的答案回读尚未确认', answer_save_unconfirmed: '答案保存响应尚未确认', paper_changed: '题卷或选项已变化，需要重新核对', checkpoint_persistence_failed: '执行记录保存失败', commit_readiness_unconfirmed: '交卷前检查尚未确认', unanswered_questions: '仍有未作答项目', model_provider_missing: '考试模型尚未配置', model_generation_failed: '考试答案生成失败', model_budget_exhausted: '达到本次内部用量上限', previous_execution_interrupted: '上次执行已中断，需要先核对结果', submitted_state_unconfirmed: '交卷状态尚未确认', exercise_candidate_contract: '生成答案与当前题卷不匹配', exercise_media_unverified: '题目中的媒体内容尚未核验',
-  action_required: '考试入场事项需要在头歌处理', locked: '考试已锁定，需要教师解锁', expired: '考试已截止', already_submitted: '考试已经交卷，未重复提交', unsupported_question: '考试包含尚未适配的题型', identity_mismatch: '考试或题目身份不一致', answer_invalid: '考试答案未通过格式核验', grading_pending: '考试已交卷，成绩尚未公布', not_started: '考试尚未开始', proctoring_required: '考试需要原站监考或入场确认',
-  runtime_initialization_failed: '后续关卡尚未成功进入，请检查原站顺序限制或入口响应', precheck_failed: '本关预检未通过，已隔离并继续其他关卡', runtime_roster_ambiguous: '运行环境身份不明确，已隔离本关', task_identity_mismatch: '题目身份与作业清单不一致，已隔离本关', unsupported_question_kind: '当前关卡题型尚未适配，已隔离本关', blocker_state_unavailable: '历史阻塞状态暂时无法读取，请稍后重试', unchanged_failure_cooldown: '本关暂无新进展，已进入短暂冷却', generation_stalled: '模型重复返回已失败或不完整的答案，已停止无效消耗，需补充候选',
-  editor_changed: '保存后的源码与候选答案不一致，尚未确认评测通过',
-  workspace_changed: '本关程序会改动代码仓库里的数据文件，这次没能在重置后的数据上评测（重置失败、评测次数用完，或重置后数据仍像被改过）；已停止且未调用模型，重试时先重置代码仓库',
-  model_error: '模型服务调用失败', model_timeout: '模型响应超时', model_network_error: '模型服务连接失败', model_provider_payment_required: '模型供应商账户余额或额度不足，需处理供应商配置', collection_stopped: '只读题库采集已停止，请查看采集统计和跳过原因', service_restarted: '服务重启中断了任务，需要核对已完成结果', service_shutdown: '服务关闭时停止了任务，已完成的关卡不受影响', spend_limit_question: '达到学生设置的每题花费上限', spend_limit_task: '达到学生设置的每次任务花费上限', spend_limit_month: '达到学生设置的每月花费上限',
-  verification_unconfirmed: '头歌返回的完成或分值信息不足，尚未核验通过',
-  resource_unavailable: '头歌评测资源紧张，本次未启动评测，可稍后重试',
-  progress_unavailable: '头歌作业成绩读取失败，未进入执行',
-  assignment_verification_unconfirmed: '整份作业的满分证据尚未确认',
-  assignment_roster_incomplete: '关卡清单与成绩不完全对应，尚未确认通过',
-  blocker_state_persistence_failed: '失败状态保存失败，未写入冷却记录',
-  save_error: '代码保存失败，尚未提交评测',
-  uncertain: '结果未确认，需要先读取头歌结果',
-  needs_service: '需要服务人员跟进',
-  already_passed: '已确认满分，已跳过',
-  skipped: '已满分或无需安排，已跳过', submission_uncertain: '提交结果尚未确认，需要先读取头歌结果', prewrite_error: '图形环境在写入前失败，可安全重试', saved_not_submitted: '图形文件已保存但未提交评测，可安全重试', save_unverified: '图形文件保存结果未确认，未发起评测', attempts_exhausted: '已达到本次修复次数，仍未通过', budget_exhausted: '已达到本次任务费用上限', budget_unavailable: '执行预算暂不可用', selftest_failed: '代码自测未通过', selftest_connection_failed: '自测连接失败', selftest_stream_unconfirmed: '自测输出未完整确认', invalid_candidate: '生成的答案未满足提交要求', invalid_output_json: '模型返回内容格式不正确', model_response_invalid: '模型返回内容格式不正确', model_output_truncated: '模型返回内容被截断', model_rate_limited: '模型请求受到频率限制', execution_failed: '执行未完成，需要检查原始响应', unsupported_multifile: '当前作业的多文件结构尚未支持', unsupported_roster: '关卡清单不完整，暂停执行', unsupported_homework: '当前作业类型尚未支持', usage_persistence_failed: '执行用量保存失败', verification_persistence_failed: '完成核验结果保存失败', course_sync_failed: '课程列表读取失败', homework_sync_failed: '作业列表读取失败', course_identity_invalid: '课程标识不完整，暂停执行', homework_identity_invalid: '作业标识不完整，暂停执行', course_limit: '课程数量达到本次任务上限', homework_limit: '作业数量达到本次任务上限', deadline_passed: '作业已经截止', no_required_levels: '没有需要执行的必做关卡', deadline_exceeded: '整批执行达到时间上限，尚未开始此作业', time_limit: '整批执行达到时间上限，尚未开始此作业', context_deadline_exceeded: '整批执行达到时间上限，尚未开始此作业', collection_failed: '题库采集未完成，请检查采集明细', collect_failed: '题库采集未完成，请检查采集明细', request_byte_or_time_limit: '题库采集达到读取量或时间上限', limit_reached: '题库采集达到本次上限', service_required: '存在尚未完成的作业，需跟进', canceled: '管理员或用户已停止执行', interrupted: '服务重启中断了执行，需要核对已完成结果',
-};
 const statusTone: Record<string, ProgressStatus> = {
   completed: 'completed', passed: 'completed', skipped: 'completed',
   processing: 'processing', running: 'processing',
@@ -174,13 +152,14 @@ export function knownReasonText(reason?: string): string {
 }
 
 // reasonText keeps unknown codes out of the consumer page. The operator view
-// shows the code itself so a new state is still traceable without a deploy.
-export function reasonText(reason?: string, admin = false): string {
+// passes its own vocabulary (admin.ts) and shows a code it has no line for as
+// the code itself, so a new state is still traceable without a deploy.
+export function reasonText(reason?: string, operator?: Readonly<Record<string, string>>): string {
   const code = canonicalReason(reason);
   if (!code) return '';
-  const label = progressReasons[code] ?? (admin ? internalReasonLabels[code] : undefined);
+  const label = progressReasons[code] ?? operator?.[code];
   if (label) return label;
-  return admin ? `原因代码：${code}` : progressReasons.service_followup;
+  return operator ? `原因代码：${code}` : progressReasons.service_followup;
 }
 
 export function clockTime(value?: string): string {
@@ -202,7 +181,8 @@ export function autoRetryText(value?: AutoRetry | null): string {
 
 export interface ProgressTreeOptions {
   historical?: boolean;
-  admin?: boolean;
+  /** The operator view's vocabulary of reasons (admin.ts); the consumer pages pass none. */
+  operatorReasons?: Readonly<Record<string, string>>;
   /** Levels are shown for the job the user opened, not in list cards. */
   levels?: boolean;
   /**
@@ -245,7 +225,7 @@ export function marginMark(tone: ProgressStatus): string {
  * the corner; the title lives in the label, so no status word is repeated on
  * every level. Only the levels that need attention are listed underneath.
  */
-function renderLevelGrid(levels: ProgressItem[], historical: boolean, active: boolean, admin: boolean): string {
+function renderLevelGrid(levels: ProgressItem[], historical: boolean, active: boolean, operator?: Readonly<Record<string, string>>): string {
   if (!levels.length) return '';
   // A level is marked "!" and listed only when it carries its own reason. The
   // server reports every unfinished level of a stopped assignment as needing
@@ -267,7 +247,7 @@ function renderLevelGrid(levels: ProgressItem[], historical: boolean, active: bo
     .filter(row => row.tone === 'support')
     .map(row => {
       const title = String(row.level.title ?? '').trim();
-      const reason = historical && !admin ? historyReasonText(row.level.reason) : reasonText(row.level.reason, admin);
+      const reason = historical && !operator ? historyReasonText(row.level.reason) : reasonText(row.level.reason, operator);
       return `<li><b>第 ${row.position} 关</b>${e([title, reason].filter(Boolean).join('：'))}</li>`;
     }).join('');
   return `<ol class="tzg">${cells}</ol>${notes ? `<ul class="level-notes">${notes}</ul>` : ''}`;
@@ -283,7 +263,7 @@ function renderLevelGrid(levels: ProgressItem[], historical: boolean, active: bo
  * second always reopens the same rows instead of collapsing under the reader.
  */
 export function renderProgressTree(items: ProgressItem[], options: ProgressTreeOptions = {}): string {
-  const { historical = false, admin = false, levels = false, parentActive = true } = options;
+  const { historical = false, operatorReasons: operator, levels = false, parentActive = true } = options;
   if (!Array.isArray(items) || !items.length) {
     return options.emptyText ? `<p class="muted">${e(options.emptyText)}</p>` : '';
   }
@@ -291,13 +271,13 @@ export function renderProgressTree(items: ProgressItem[], options: ProgressTreeO
   const interesting = rows.filter(item => ['processing', 'support'].includes(settledTone(item.status, parentActive))).length;
   return `<ul class="hw-list">${rows.map((item, index) => {
     const tone = settledTone(item.status, parentActive);
-    const reason = tone === 'completed' && item.reason !== 'already_passed' && item.reason !== 'no_required_levels' ? '' : historical && !admin ? historyReasonText(item.reason) : reasonText(item.reason, admin);
+    const reason = tone === 'completed' && item.reason !== 'already_passed' && item.reason !== 'no_required_levels' ? '' : historical && !operator ? historyReasonText(item.reason) : reasonText(item.reason, operator);
     const counts = levelCountText(item);
     const current = tone === 'processing' ? currentLevelText(item) : '';
     const title = String(item.title ?? '').trim() || `作业 ${index + 1}`;
     const meta = [item.course_name ? String(item.course_name) : '', current].filter(Boolean).join(' · ');
     const children = levels && Array.isArray(item.levels) ? item.levels.slice(0, 100) : [];
-    const grid = renderLevelGrid(children, historical, parentActive && tone === 'processing', admin);
+    const grid = renderLevelGrid(children, historical, parentActive && tone === 'processing', operator);
     // Open what the reader came for: the live or stalled rows, or everything
     // when nothing stands out.
     const open = grid && (['processing', 'support'].includes(tone) || !interesting);

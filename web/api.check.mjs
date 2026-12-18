@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { ApiRequestError, BrowserApi } from './dist/api.js';
 
 const envelope = (data, status = 200) => new Response(JSON.stringify({ data, error: null, requestId: 'test-request' }), { status });
-const ticket = { id: 'ticket/opaque ?#', subject: '测试反馈', category: 'task', status: 'open', created_at: '2026-11-02T03:00:00Z', updated_at: '2026-11-02T03:00:00Z', message_count: 1, last_author_role: 'user' };
-const ticketDetail = { ticket, messages: [{ id: 'message/1', author_role: 'user', body: '课程状态需要核对\n第二行', created_at: '2026-11-02T03:00:00Z' }] };
 
 await test('browser API uses the Go workbench contract', async t => {
   await t.test('asset revision changes notify once without an extra version request', async () => {
@@ -36,116 +35,6 @@ await test('browser API uses the Go workbench contract', async t => {
     headers['X-App-Asset-Revision']='asset-newer';
     await assert.rejects(unknownBaseline.me(), error => error.isSessionExpired);
     assert.deepEqual(revisions, ['asset-new','asset-newer']);
-  });
-  await t.test('support tickets use session-bound lists and opaque IDs with safe pagination', async () => {
-    const requests = [];
-    globalThis.fetch = async (url, options) => { requests.push({ url, options }); return envelope(url.includes('/ticket%2F') ? ticketDetail : { items: [ticket], next_cursor: 'next/+&=', limit: 30 }); };
-    const api = new BrowserApi();
-    assert.equal((await api.tickets()).items[0].id, ticket.id);
-    assert.equal((await api.tickets({ limit: 30, status: 'processing', cursor: 'cursor/+&=' })).next_cursor, 'next/+&=');
-    assert.equal((await api.ticket(ticket.id)).ticket.id, ticket.id);
-    assert.equal(requests[0].url, '/api/tickets');
-    assert.equal(requests[1].url, '/api/tickets?limit=30&cursor=cursor%2F%2B%26%3D&status=processing');
-    assert.equal(requests[2].url, '/api/tickets/ticket%2Fopaque%20%3F%23');
-    for (const { options } of requests) { assert.equal(options.credentials, 'include'); assert.equal(options.body, undefined); }
-  });
-  await t.test('ticket create reply and status use exact body contracts and admin-only endpoint namespace', async () => {
-    const requests = [];
-    globalThis.fetch = async (url, options) => {
-      requests.push({ url, options });
-      return envelope(url === '/api/admin/tickets' ? { items: [ticket], next_cursor: '', limit: 30 } : ticketDetail, options.method === 'POST' ? 201 : 200);
-    };
-    const api = new BrowserApi(), key = 'fixture-uuid-12345678';
-    const input = { subject: '标题', category: 'data', body: '隐私疑问', idempotency_key: key, ignored_private_value: 'never-send' };
-    await api.createTicket(input);
-    await api.replyTicket(ticket.id, { body: '补充', idempotency_key: key, ignored_private_value: 'never-send' });
-    await api.setTicketStatus(ticket.id, 'closed');
-    await api.adminTickets();
-    await api.adminTicket(ticket.id);
-    await api.adminReplyTicket(ticket.id, { body: '已记录', idempotency_key: key });
-    await api.adminSetTicketStatus(ticket.id, 'processing');
-    assert.equal(requests[0].url, '/api/tickets');
-    assert.deepEqual(JSON.parse(requests[0].options.body), { subject: '标题', category: 'data', body: '隐私疑问', idempotency_key: key });
-    assert.equal(requests[1].url, '/api/tickets/ticket%2Fopaque%20%3F%23/messages');
-    assert.deepEqual(JSON.parse(requests[1].options.body), { body: '补充', idempotency_key: key });
-    assert.equal(requests[2].url, '/api/tickets/ticket%2Fopaque%20%3F%23/status');
-    assert.deepEqual(JSON.parse(requests[2].options.body), { status: 'closed' });
-    assert.equal(requests[3].url, '/api/admin/tickets');
-    assert.equal(requests[4].url, '/api/admin/tickets/ticket%2Fopaque%20%3F%23');
-    assert.equal(requests[5].url, '/api/admin/tickets/ticket%2Fopaque%20%3F%23/messages');
-    assert.deepEqual(JSON.parse(requests[5].options.body), { body: '已记录', idempotency_key: key });
-    assert.equal(requests[6].url, '/api/admin/tickets/ticket%2Fopaque%20%3F%23/status');
-    assert.deepEqual(JSON.parse(requests[6].options.body), { status: 'processing' });
-    for (const { url, options } of requests) { assert.equal(options.credentials, 'include'); assert.doesNotMatch(url, /fixture-uuid|never-send/); }
-  });
-  await t.test('ticket response projections strip ownership identifiers and unsupported private metadata', async () => {
-    const raw = { ...ticket, owner_id: 'private-owner-hash', user: { id: 'private-user-hash', name: '示例用户', login: 'private-login' }, password: 'private-password', cookie: 'private-cookie' };
-    globalThis.fetch = async () => envelope({ ticket: raw, messages: [{ ...ticketDetail.messages[0], owner_id: 'private-message-owner', author_name: 'private-author', token: 'private-token' }], private_extra: 'private-extra' });
-    const api = new BrowserApi(), user = await api.ticket(ticket.id), admin = await api.adminTicket(ticket.id);
-    assert.deepEqual(user.ticket, ticket);
-    assert.deepEqual(admin.ticket, { ...ticket, user: { name: '示例用户' } });
-    assert.deepEqual(user.messages, ticketDetail.messages);
-    assert.doesNotMatch(JSON.stringify([user, admin]), /private-/);
-  });
-  await t.test('ticket endpoints reject malformed list/detail shapes rather than fabricating empty success', async () => {
-    const valid = { items: [ticket], next_cursor: '', limit: 30 };
-    const invalidLists = [null, [], {}, { ...valid, items: null }, { ...valid, next_cursor: 0 }, { ...valid, limit: '30' }, { ...valid, limit: 0 }, { ...valid, limit: 101 }, { ...valid, items: [{ ...ticket, id: '' }] }, { ...valid, items: [{ ...ticket, status: 'future' }] }, { ...valid, items: [{ ...ticket, category: ['task'] }] }, { ...valid, items: [{ ...ticket, message_count: -1 }] }, { ...valid, items: [{ ...ticket, message_count: 1.5 }] }, { ...valid, items: [{ ...ticket, last_author_role: 'system' }] }, { ...valid, items: [{ ...ticket, updated_at: 'not-a-date' }] }];
-    for (const raw of invalidLists) {
-      globalThis.fetch = async () => envelope(raw);
-      await assert.rejects(new BrowserApi().tickets(), error => error.code === 'INVALID_RESPONSE' && !error.isSessionExpired);
-    }
-    const invalidDetails = [null, ticket, { ...ticketDetail, messages: null }, { ...ticketDetail, messages: [{ ...ticketDetail.messages[0], body: 42 }] }, { ...ticketDetail, messages: [{ ...ticketDetail.messages[0], author_role: 'unknown' }] }];
-    for (const raw of invalidDetails) {
-      globalThis.fetch = async () => envelope(raw);
-      await assert.rejects(new BrowserApi().ticket('id'), error => error.code === 'INVALID_RESPONSE' && !error.isSessionExpired);
-    }
-  });
-  await t.test('ticket validation conflicts rate limits and permission errors preserve fixed status and code', async () => {
-    const api = new BrowserApi();
-    for (const [status, code] of [[400, 'TICKET_INVALID'], [409, 'TICKET_CONFLICT'], [429, 'TICKET_RATE_LIMITED'], [404, 'NOT_FOUND'], [403, 'ADMIN_REQUIRED']]) {
-      globalThis.fetch = async () => new Response(JSON.stringify({ error: { code, message: '请稍后重试' } }), { status });
-      await assert.rejects(api.adminTicket('id'), error => error instanceof ApiRequestError && error.status === status && error.code === code && !error.isSessionExpired);
-    }
-  });
-  await t.test('today service summary uses authenticated read-only aggregate counts and strips private fields', async () => {
-    let request;
-    const summary = { date: '2026-11-02', timezone: 'Asia/Shanghai', completed_students: 0, completed_questions: 0, total_served_students: 7, total_completed_questions: 83 };
-    globalThis.fetch = async (url, options) => {
-      request = { url, options };
-      return envelope({ ...summary, owner: 'private-owner', jobs: ['private-job'], answers: ['private-answer'] });
-    };
-    assert.deepEqual(await new BrowserApi().todayServiceSummary(), summary);
-    assert.equal(request.url, '/api/service/today-summary');
-    assert.equal(request.options.credentials, 'include');
-    assert.equal(request.options.body, undefined);
-    assert.ok(request.options.method === undefined || request.options.method === 'GET');
-  });
-  await t.test('today service summary rejects invalid dates, timezones and non-integer aggregate counts', async () => {
-    const valid = { date: '2026-11-02', timezone: 'Asia/Shanghai', completed_students: 2, completed_questions: 30, total_served_students: 7, total_completed_questions: 83 };
-    const invalid = [null, [], {}, { ...valid, completed_students: undefined },
-      { ...valid, completed_students: '2' }, { ...valid, completed_questions: null },
-      { ...valid, completed_students: -1 }, { ...valid, completed_questions: 0.5 },
-      { ...valid, completed_questions: Number.MAX_SAFE_INTEGER + 1 },
-      { ...valid, date: '2026-02-30' }, { ...valid, date: '2026-2-03' },
-      { ...valid, date: '2026-11-02T00:00:00Z' }, { ...valid, timezone: 'UTC' },
-      { ...valid, total_served_students: undefined }, { ...valid, total_completed_questions: undefined },
-      { ...valid, total_served_students: '7' }, { ...valid, total_completed_questions: null },
-      { ...valid, total_served_students: 1 }, { ...valid, total_completed_questions: 29 },
-      { ...valid, total_served_students: -1 }, { ...valid, total_completed_questions: 1.1 },
-      { ...valid, total_completed_questions: Number.MAX_SAFE_INTEGER + 1 },
-    ];
-    for (const value of invalid) {
-      globalThis.fetch = async () => envelope(value);
-      await assert.rejects(new BrowserApi().todayServiceSummary(), error => error instanceof ApiRequestError && error.code === 'INVALID_RESPONSE' && !error.isSessionExpired, JSON.stringify(value));
-    }
-    globalThis.fetch = async () => envelope({ ...valid, date: '2028-02-29' });
-    assert.equal((await new BrowserApi().todayServiceSummary()).date, '2028-02-29');
-  });
-  await t.test('today service failures remain availability or session errors instead of fabricated zeroes', async () => {
-    globalThis.fetch = async () => new Response(JSON.stringify({ data: null, error: { code: 'UNAUTHENTICATED', message: '请先登录' } }), { status: 401 });
-    await assert.rejects(new BrowserApi().todayServiceSummary(), error => error instanceof ApiRequestError && error.isSessionExpired);
-    globalThis.fetch = async () => new Response(JSON.stringify({ data: null, error: { code: 'SERVICE_SUMMARY_UNAVAILABLE', message: '服务概况暂时不可用' } }), { status: 503 });
-    await assert.rejects(new BrowserApi().todayServiceSummary(), error => error instanceof ApiRequestError && error.status === 503 && error.code === 'SERVICE_SUMMARY_UNAVAILABLE' && !error.isSessionExpired);
   });
   await t.test('question-bank summary uses authenticated read-only counts and retains genuine zeroes', async () => {
     let request;
@@ -431,29 +320,6 @@ await test('browser API uses the Go workbench contract', async t => {
     assert.equal(request.options.method, 'POST'); assert.equal(request.options.credentials, 'include');
     assert.deepEqual(JSON.parse(request.options.body), {});
   });
-  await t.test('admin retry uses its own opaque source action and strictly normalizes server capabilities', async () => {
-    const requests = [], rows = [
-      { id: 'allowed', can_retry: true },
-      { id: 'denied', can_retry: false },
-      { id: 'missing' },
-      { id: 'coerced', can_retry: 'true' },
-    ];
-    globalThis.fetch = async (url, options) => {
-      requests.push({ url, options });
-      return envelope(options.method === 'POST' ? { id: 'admin-child', status: 'queued', can_retry: 'true' } : { items: rows }, options.method === 'POST' ? 202 : 200);
-    };
-    const api = new BrowserApi();
-    assert.deepEqual((await api.adminJobs()).map(({can_retry}) => can_retry), [true, false, false, false]);
-    const child = await api.adminRetryJob('source/opaque ?#');
-    assert.equal(child.id, 'admin-child'); assert.equal(child.can_retry, false);
-    assert.equal(requests[1].url, '/api/admin/jobs/source%2Fopaque%20%3F%23/retry');
-    assert.equal(requests[1].options.method, 'POST'); assert.equal(requests[1].options.credentials, 'include');
-    assert.equal(requests[1].options.body, '{}');
-    assert.equal(requests.some(({url}) => url.startsWith('/api/jobs/')), false);
-    // The read-only recheck is retired: no client function and no endpoint.
-    assert.equal(typeof api.recoverJob, 'undefined'); assert.equal(typeof api.adminRecoverJob, 'undefined');
-    assert.equal(requests.some(({url}) => url.includes('/recover')), false);
-  });
   await t.test('foreign job errors remain errors rather than empty successful histories', async () => {
     globalThis.fetch = async () => new Response(JSON.stringify({ error: { code: 'JOB_NOT_FOUND', message: '任务不存在' } }), { status: 404 });
     await assert.rejects(new BrowserApi().job('foreign-job'), error => error.code === 'JOB_NOT_FOUND' && !error.isSessionExpired);
@@ -528,14 +394,17 @@ await test('browser API uses the Go workbench contract', async t => {
     const api = new BrowserApi();
     for (const method of ['authConfig', 'adminCards', 'adminCreateCard', 'adminRevokeCard']) assert.equal(method in api, false, method);
   });
-  await t.test('administrator user IDs stay opaque strings and mutation permission errors are not session expiry', async () => {
-    let request;
-    globalThis.fetch = async (url, options) => { request = { url, options }; return envelope({}); };
-    await new BrowserApi().adminUserStatus('platform-user/opaque', 'disabled');
-    assert.equal(request.url, '/api/admin/users/platform-user%2Fopaque/status');
-    assert.deepEqual(JSON.parse(request.options.body), { status: 'disabled' });
-    globalThis.fetch = async () => new Response(JSON.stringify({ error: { code: 'ADMIN_REQUIRED', message: '无权限' } }), { status: 403 });
-    await assert.rejects(new BrowserApi().adminOverview(), error => !error.isSessionExpired && error.status === 403);
+  await t.test('the API module keeps to the service contract and stores nothing in the browser', async () => {
+    const api = await readFile(new URL('./src/api.ts', import.meta.url), 'utf8');
+    const types = await readFile(new URL('./src/types.ts', import.meta.url), 'utf8');
+    const jobs = await readFile(new URL('./src/jobs.ts', import.meta.url), 'utf8');
+    for (const route of ['/api/auth/login', '/api/auth/sms/send', '/api/auth/sms/login', '/api/auth/wechat/start', '/api/auth/wechat/poll', '/api/auth/wechat/cancel', '/api/auth/me', '/api/courses', '/api/jobs']) assert.ok(api.includes(route), `missing route ${route}`);
+    assert.doesNotMatch(api, /eval\s*\(|qrconnect|open\.weixin\.qq\.com|wx_code|signedState/, 'browser must not execute or manage the upstream WeChat protocol');
+    assert.match(api, /credentials:\s*'include'/);
+    assert.doesNotMatch(api, /access_code|access_card|cardCode|authConfig|adminCards|adminCreateCard|adminRevokeCard|\/api\/admin\/cards|\/api\/auth\/config/, 'retired access-card API must not remain in the browser bundle');
+    assert.doesNotMatch(types, /AccessCard/, 'retired access-card DTO must not remain');
+    assert.doesNotMatch(`${api}\n${jobs}\n${types}`, /recoverJob|\/recover|data-(?:job|admin)-recover|can_recover|复核/, 'retired read-only recheck must not remain in the browser bundle');
+    assert.equal(/localStorage|sessionStorage|console\.(log|debug|info)\s*\(/.test(api), false, 'sensitive browser persistence/logging found');
+    assert.equal(/error_code|job\.message|model_calls|cost_micro_usd|diagnostics|attempts|budget/.test(jobs), false, 'consumer task renderer contains technical details');
   });
-
 });

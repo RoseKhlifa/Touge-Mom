@@ -238,6 +238,32 @@ func (c *Client) ExercisePaper(ctx context.Context, course string, id int64) (*E
 	if err != nil {
 		return nil, err
 	}
+	return c.readExercisePaper(ctx, course, id, actor.UserID, target.ExerciseUserID)
+}
+
+// RereadExercisePaper reads the paper of current's attempt again: one request,
+// as current's course membership and account were checked when it was first
+// read, and the new read must name the same paper, account and attempt. The
+// read-back of a guarded paper takes answers until the same deadline, so the
+// read-back of one answer is the paper the next is saved against.
+func (c *Client) RereadExercisePaper(ctx context.Context, current *ExercisePaper) (*ExercisePaper, error) {
+	if current == nil || current.Exercise.UserID <= 0 || current.Exercise.ExerciseUserID <= 0 {
+		return nil, examErr(ExerciseIdentityMismatch, "exercise paper to read again is unknown")
+	}
+	if err := validateExam(current.Course, current.Exercise.ID); err != nil {
+		return nil, err
+	}
+	p, err := c.readExercisePaper(ctx, current.Course, current.Exercise.ID, current.Exercise.UserID, current.Exercise.ExerciseUserID)
+	if err != nil {
+		return nil, err
+	}
+	p.writableUntil = current.writableUntil
+	return p, nil
+}
+
+// readExercisePaper reads the paper and checks it belongs to the account and
+// attempt given.
+func (c *Client) readExercisePaper(ctx context.Context, course string, id, userID, attemptID int64) (*ExercisePaper, error) {
 	var raw json.RawMessage
 	// The paper reader deliberately omits login. The original frontend uses
 	// the cookie's current attempt here; supplying login selects a review route.
@@ -261,7 +287,7 @@ func (c *Client) ExercisePaper(ctx context.Context, course string, id int64) (*E
 	if json.Unmarshal(raw, &p) != nil {
 		return nil, examErr(ExerciseUpstream, "exercise paper fields are invalid")
 	}
-	if p.Exercise.ID != id || p.Exercise.UserID != actor.UserID || p.Exercise.ExerciseUserID != target.ExerciseUserID || (p.Course != "" && p.Course != course) {
+	if p.Exercise.ID != id || p.Exercise.UserID != userID || p.Exercise.ExerciseUserID != attemptID || (p.Course != "" && p.Course != course) {
 		return nil, examErr(ExerciseIdentityMismatch, "exercise paper identity mismatch")
 	}
 	p.Course = course
@@ -377,9 +403,11 @@ func (c *Client) ExerciseSubmission(ctx context.Context, course string, id int64
 }
 
 // ExerciseWriteGuard fetches the current paper, ownership, admission state and
-// personal clock immediately before a write. Passive exam configuration such
-// as is_locked is never confused with this student's active lock. Required
-// browser/teacher actions are preserved rather than simulated by this client.
+// personal clock before a run of writes: the answers saved one after another
+// (SaveExerciseAnswer takes the paper it returns) or the commit. Passive exam
+// configuration such as is_locked is never confused with this student's
+// active lock. Required browser/teacher actions are preserved rather than
+// simulated by this client.
 func (c *Client) ExerciseWriteGuard(ctx context.Context, course string, id int64) (*ExercisePaper, error) {
 	p, err := c.ExercisePaper(ctx, course, id)
 	if err != nil {
@@ -392,24 +420,23 @@ func (c *Client) ExerciseWriteGuard(ctx context.Context, course string, id int64
 	if u.ExerciseUserID != p.Exercise.ExerciseUserID {
 		return nil, examErr(ExerciseIdentityMismatch, "exercise attempt changed")
 	}
-	if u.IsCommit || p.Exercise.CommitStatus == 2 {
+	if u.IsCommit {
 		return nil, examErr(ExerciseAlreadySubmitted, "exercise is already submitted")
 	}
-	if !p.StateKnown || !u.StateKnown {
+	if !u.StateKnown {
 		return nil, examErr(ExerciseActionRequired, "exercise admission state is incomplete")
 	}
 	if u.IsUserLocked || u.StartLocked {
 		return nil, examErr(ExerciseLocked, "exercise requires teacher unlock")
 	}
-	if !u.CanStart || !p.Exercise.CanStart || !u.UserIsEnter || p.Exercise.ExerciseStartAt == "" {
+	if !u.CanStart || !u.UserIsEnter {
 		return nil, examErr(ExerciseActionRequired, "exercise requires browser admission")
 	}
-	s := p.Exercise
-	if s.ScreenOpen || s.IdentityVerify || s.OpenCamera || s.OpenPhoneVideoRecording || s.IPBind || s.ForbidScreen || restrictedExamIP(s.IPLimit) || u.ScreenOpen || u.CheckCamera || u.ScreenShotOpen || u.IPBind || u.IsIPLimit || restrictedExamIP(u.IPLimit) {
+	if u.ScreenOpen || u.CheckCamera || u.ScreenShotOpen || u.IPBind || u.IsIPLimit || restrictedExamIP(u.IPLimit) {
 		return nil, examErr(ExerciseActionRequired, "exercise requires the original supervised browser session")
 	}
-	if s.CommitStatus != 0 {
-		return nil, examErr(ExerciseActionRequired, "exercise submission state is not writable")
+	if err := paperWritable(p); err != nil {
+		return nil, err
 	}
 	if err := c.exerciseCheckHeaderProtection(ctx, course, id, p.Exercise.ExerciseUserID); err != nil {
 		return nil, err
@@ -436,7 +463,32 @@ func (c *Client) ExerciseWriteGuard(ctx context.Context, course string, id int64
 	}
 	// user_total_end_time and the paper's global end_time are intentionally not
 	// used to extend the shorter per-student deadline.
+	p.writableUntil = deadline
 	return p, nil
+}
+
+// paperWritable checks what the paper itself says about this attempt: not
+// submitted, admitted, and without supervision this client cannot satisfy.
+// The write guard checks it along with the rest; each save checks it again on
+// the paper it is given.
+func paperWritable(p *ExercisePaper) error {
+	s := p.Exercise
+	if s.CommitStatus == 2 {
+		return examErr(ExerciseAlreadySubmitted, "exercise is already submitted")
+	}
+	if !p.StateKnown {
+		return examErr(ExerciseActionRequired, "exercise admission state is incomplete")
+	}
+	if !s.CanStart || s.ExerciseStartAt == "" {
+		return examErr(ExerciseActionRequired, "exercise requires browser admission")
+	}
+	if s.ScreenOpen || s.IdentityVerify || s.OpenCamera || s.OpenPhoneVideoRecording || s.IPBind || s.ForbidScreen || restrictedExamIP(s.IPLimit) {
+		return examErr(ExerciseActionRequired, "exercise requires the original supervised browser session")
+	}
+	if s.CommitStatus != 0 {
+		return examErr(ExerciseActionRequired, "exercise submission state is not writable")
+	}
+	return nil
 }
 
 func exercisePersonalDeadline(raw string) (time.Time, bool) {
@@ -475,11 +527,29 @@ func validateExerciseQuestions(p *ExercisePaper) error {
 	}
 	return nil
 }
-func (c *Client) SaveExerciseAnswer(ctx context.Context, course string, id int64, a ExerciseAnswer) (*ExerciseAnswerAck, error) {
-	p, err := c.ExerciseWriteGuard(ctx, course, id)
-	if err != nil {
+
+// SaveExerciseAnswer saves one answer against current: the paper the write
+// guard returned, or the read-back of the answer saved before it
+// (RereadExercisePaper). The guard checked the attempt, its admission and
+// supervision, the browser requirements and the student's clock once before
+// the run of answers; between answers the paper read back is checked again
+// here and the clock against the deadline the guard read, without a request.
+// A full guard before every answer took about a dozen requests a question
+// (audit of 2026-12-17), so a long paper could run out of time while saving.
+func (c *Client) SaveExerciseAnswer(ctx context.Context, course string, id int64, current *ExercisePaper, a ExerciseAnswer) (*ExerciseAnswerAck, error) {
+	if current == nil || current.writableUntil.IsZero() || current.Course != course || current.Exercise.ID != id {
+		return nil, examErr(ExerciseActionRequired, "exercise answers are saved only after the write guard")
+	}
+	if !time.Now().Before(current.writableUntil) {
+		return nil, examErr(ExerciseExpired, "personal exercise deadline has passed")
+	}
+	if err := paperWritable(current); err != nil {
 		return nil, err
 	}
+	if err := validateExerciseQuestions(current); err != nil {
+		return nil, err
+	}
+	p := current
 	var question *ExerciseQuestion
 	for i := range p.Questions {
 		if p.Questions[i].ID == a.QuestionID {
@@ -519,8 +589,19 @@ func (c *Client) SaveExerciseAnswer(ctx context.Context, course string, id int64
 	// The capture acknowledges save but does not echo persisted answer values.
 	return &ExerciseAnswerAck{Saved: true, ReadbackVerified: false}, nil
 }
-func (c *Client) CommitExercise(ctx context.Context, course string, id int64) (*ExerciseCommitResult, error) {
-	if _, err := c.ExerciseWriteGuard(ctx, course, id); err != nil {
+
+// CommitExercise hands the paper in. guarded is the paper the write guard
+// returned just before, with every answer read back on it; the commit checks
+// its state and the student's clock again without repeating the guard's
+// requests, then the platform's own readiness check.
+func (c *Client) CommitExercise(ctx context.Context, course string, id int64, guarded *ExercisePaper) (*ExerciseCommitResult, error) {
+	if guarded == nil || guarded.writableUntil.IsZero() || guarded.Course != course || guarded.Exercise.ID != id {
+		return nil, examErr(ExerciseActionRequired, "exercise is committed only after the write guard")
+	}
+	if !time.Now().Before(guarded.writableUntil) {
+		return nil, examErr(ExerciseExpired, "personal exercise deadline has passed")
+	}
+	if err := paperWritable(guarded); err != nil {
 		return nil, err
 	}
 	check, err := c.BeginExerciseCommit(ctx, course, id)

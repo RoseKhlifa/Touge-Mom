@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"educoder-cli/internal/cloudbank"
 )
@@ -168,6 +170,75 @@ func TestBackgroundChoicesWhereTheProgramWorksInTheBackground(t *testing.T) {
 	again.AnswerClose(true)
 	if again.Background() != (Background{CloseToTray: true}) || again.CloseQuestionDue() {
 		t.Fatalf("back to the tray: %+v", again.Background())
+	}
+}
+
+// slowKeychain keeps reads of the key that seals the saved accounts waiting
+// until let is closed.
+type slowKeychain struct {
+	testKeychain
+	once         sync.Once
+	reading, let chan struct{}
+}
+
+func (k *slowKeychain) Get(name string) (string, error) {
+	if name == loginKeySecret {
+		k.once.Do(func() { close(k.reading) })
+		<-k.let
+	}
+	return k.testKeychain.Get(name)
+}
+
+// The settings page reads the saved accounts and the spending after the
+// settings' lock: while it waits on a slow keychain, a settings change is
+// saved and the window still learns what closing it does.
+func TestASlowSettingsPageHoldsUpNothingElse(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, accountsFile), []byte("sealed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keychain := &slowKeychain{testKeychain: newTestKeychain(), reading: make(chan struct{}), let: make(chan struct{})}
+	var once sync.Once
+	let := func() { once.Do(func() { close(keychain.let) }) }
+	defer let()
+	app, err := Open(Options{DataDir: dir, StaticDir: t.TempDir(), Secrets: keychain, Background: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Close(context.Background()) })
+	page := make(chan response, 1)
+	go func() { page <- call(t, app, http.MethodGet, "/api/local/settings", "", nil) }()
+	<-keychain.reading
+
+	// The change answers with the settings page, which waits too; what it
+	// changed applies at once.
+	saved := make(chan response, 1)
+	go func() { saved <- call(t, app, http.MethodPost, "/api/local/settings", `{"notify":false}`, nil) }()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		choices := make(chan Background, 1)
+		go func() { choices <- app.Background() }()
+		select {
+		case got := <-choices:
+			if !got.Notify && got.CloseToTray {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the change was not saved: %+v", got)
+			}
+			time.Sleep(10 * time.Millisecond)
+			continue
+		case <-time.After(time.Until(deadline)):
+			t.Fatal("the window waited for the settings page")
+		}
+		break
+	}
+	let()
+	if view := settingsOf(t, <-page); view.Background == nil {
+		t.Fatalf("page %+v", view)
+	}
+	if view := settingsOf(t, <-saved); view.Background == nil || view.Background.Notify {
+		t.Fatalf("saved %+v", view.Background)
 	}
 }
 

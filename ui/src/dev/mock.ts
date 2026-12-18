@@ -231,7 +231,8 @@ export function sampleApi(scene: string): EducoderApi {
   const signInAs = (entry: Omit<LocalAccount, 'current'>, choice?: SignInChoice): void => {
     const kept = { ...entry, password: entry.way === 'password' ? Boolean(choice?.rememberPassword) : entry.password, auto: choice ? choice.auto : entry.auto };
     kept.session = kept.password || kept.auto;
-    local.accounts = [{ ...kept, current: true }, ...local.accounts.filter(item => item.id !== entry.id).map(item => ({ ...item, current: false }))];
+    // An account that signs in by itself keeps its sign-in while it is the last one used; one with a remembered password always does.
+    local.accounts = [{ ...kept, current: true }, ...local.accounts.filter(item => item.id !== entry.id).map(item => ({ ...item, current: false, session: item.session && item.password }))];
     user = { login: entry.login, name: entry.name };
     signed = true;
   };
@@ -274,7 +275,6 @@ export function sampleApi(scene: string): EducoderApi {
     },
     async courses() { await sleep(400); return scene === 'empty' ? [] : copy(courses); },
     questionBankSummary: unsupported,
-    todayServiceSummary: unsupported,
     async localSettings() { await sleep(80); return copy(local); },
     async updateLocalSettings(update: LocalSettingsUpdate) {
       await sleep(300);
@@ -334,8 +334,8 @@ export function sampleApi(scene: string): EducoderApi {
     },
     async leaveAccount() {
       signed = false;
-      // An account without a remembered password signs in again with it.
-      local.accounts = local.accounts.map(item => ({ ...item, session: item.current && !item.password ? false : item.session, current: false }));
+      // What is kept stays: the account is still the last one used.
+      local.accounts = local.accounts.map(item => ({ ...item, current: false }));
     },
     async forgetAccount(id: string) { await sleep(200); local.accounts = local.accounts.filter(item => item.id !== id); return copy(local); },
     async updateAccount(id: string, change: AccountChange) {
@@ -412,10 +412,6 @@ export function sampleApi(scene: string): EducoderApi {
       const run = start(find(id).job.request as JobRequest);
       return project(run);
     },
-    adminOverview: unsupported, adminUsers: unsupported, adminJobs: unsupported, adminJob: unsupported, adminAudit: unsupported,
-    adminUserStatus: unsupported, adminCancelJob: unsupported, adminRetryJob: unsupported,
-    tickets: unsupported, ticket: unsupported, createTicket: unsupported, replyTicket: unsupported, setTicketStatus: unsupported,
-    adminTickets: unsupported, adminTicket: unsupported, adminReplyTicket: unsupported, adminSetTicketStatus: unsupported,
   };
   return api;
 }

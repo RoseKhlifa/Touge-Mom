@@ -1,13 +1,71 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
+
+// A second launch, which quits as soon as it finds the program running, only
+// adds to the log; the copy that runs starts it over once it has passed the
+// limit and goes on writing to the new one.
+func TestOnlyTheRunningCopyStartsTheLogOver(t *testing.T) {
+	dir := t.TempDir()
+	name := filepath.Join(dir, "client.log")
+	if err := os.WriteFile(name, bytes.Repeat([]byte("x"), logLimit+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	closeLog := func(l *clientLog) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if l.file != nil {
+			_ = l.file.Close()
+			l.file = nil
+		}
+	}
+	opened := func() *clientLog {
+		t.Helper()
+		l, err := openLog(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			log.SetOutput(os.Stderr)
+			closeLog(l)
+		})
+		return l
+	}
+	running := opened()
+	second := opened()
+	log.Print("second launch")
+	closeLog(second)
+	if _, err := os.Stat(name + ".1"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the second launch moved the log: %v", err)
+	}
+
+	running.trim()
+	log.SetOutput(running)
+	log.Print("still running")
+	old, err := os.ReadFile(name + ".1")
+	if err != nil || len(old) <= logLimit || !strings.Contains(string(old), "second launch") {
+		t.Fatalf("the earlier log: %d bytes, %v", len(old), err)
+	}
+	now, err := os.ReadFile(name)
+	if err != nil || !strings.Contains(string(now), "still running") || strings.HasPrefix(string(now), "xx") {
+		t.Fatalf("the new log: %q %v", now, err)
+	}
+	// A log under the limit is kept as it is.
+	running.trim()
+	if again, err := os.ReadFile(name); err != nil || !bytes.Equal(again, now) {
+		t.Fatalf("a short log started over: %q %v", again, err)
+	}
+}
 
 func TestFitKeepsTheWindowOnScreen(t *testing.T) {
 	for _, tc := range []struct{ want, least, avail, got int }{
