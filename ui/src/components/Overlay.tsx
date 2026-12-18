@@ -45,7 +45,7 @@ export function Flyout() {
           <div className="fly-h"><span className="mk warn"><Icon name="bang" /></span>{local.model.needsModel ? '还没选模型' : '还没设置模型'}</div>
           <p className="fly-p">{local.model.needsModel
             ? `${providerName(local.model.baseUrl)} 要选一个模型才能用。选好以前，题库里有答案的关照常做，没有答案的关先等着。`
-            : '做题先查云端题库，题库里有答案的关照常做；没有答案的关，要用你自己的模型 key 请 AI 来做。推荐 DeepSeek。'}</p>
+            : '做题先查云端题库，题库里有答案的关照常做；没有答案的关，要用你自己的模型 key 请 AI 做。推荐 DeepSeek。'}</p>
           <div className="fly-foot">
             <button type="button" className="btn sm ghost" onClick={close(() => openHelp('source'))}>答案从哪来</button>
             <button type="button" className="btn sm" onClick={close(() => openHelp('key'))}>怎么申请</button>
@@ -63,7 +63,7 @@ export function Flyout() {
           {testing ? <span className="mk busy" /> : test && ((!test.ok && test.error !== 'unsupported') || test.missing) ? <span className="mk warn"><Icon name="bang" /></span> : <span className="mk ok"><Icon name="tick" /></span>}
           {providerName(local.model.baseUrl)}<span className="tag" style={{ marginLeft: 'auto' }}>{state}</span>
         </div>
-        <p className="fly-p">云端题库里没有答案的关，才用这个 key 请 AI 来做。<button type="button" className="link" onClick={close(() => openHelp('source'))}>答案从哪来</button></p>
+        <p className="fly-p">云端题库里没有答案的关，才用这个 key 请 AI 做。<button type="button" className="link" onClick={close(() => openHelp('source'))}>答案从哪来</button></p>
         <dl className="fly-kv">
           <dt>模型</dt><dd className={local.model.model ? 'num path' : undefined}>{local.model.model || '自动'}</dd>
           <dt>API key</dt><dd className="num">{local.model.keyHint}</dd>

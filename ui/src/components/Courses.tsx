@@ -55,7 +55,7 @@ export function CourseRail() {
   // The seal says every listed assignment is done; work that closed before
   // it was finished is said as it is.
   const right = (count: number, ready: boolean, failedRead: boolean, total: number, done: number) => {
-    if (!ready) return failedRead ? <span>没同步上</span> : <Spinner />;
+    if (!ready) return failedRead ? <span>没读到</span> : <Spinner />;
     if (count) return <>还差 <b className="num">{count}</b> 份</>;
     if (!total) return <span>没有未完成作业</span>;
     return done < total ? <span>剩下的已截止</span> : <span className="seal sm">完成</span>;
@@ -67,8 +67,8 @@ export function CourseRail() {
           <Icon name="search" />
           <input type="search" placeholder="搜索课程" value={search} autoComplete="off" aria-label="搜索课程" onChange={event => useApp.setState({ search: event.target.value })} />
         </label>
-        <button type="button" className="ib" aria-label="重新同步课程" disabled={coursesState === 'loading'} onClick={() => void loadCourses(true)}
-          {...tip('重新同步课程', `${coursesAt ? `上次同步 ${syncedAt(coursesAt)} · ` : ''}F5`)}>
+        <button type="button" className="ib" aria-label="刷新课程" disabled={coursesState === 'loading'} onClick={() => void loadCourses(true)}
+          {...tip('刷新课程', `${coursesAt ? `上次刷新 ${syncedAt(coursesAt)} · ` : ''}F5`)}>
           {coursesState === 'loading' ? <Spinner /> : <Icon name="refresh" />}
         </button>
       </div>
@@ -76,7 +76,7 @@ export function CourseRail() {
         <button type="button" className={`ri all${selected === 'all' ? ' is-on' : ''}`} onClick={() => selectCourse('all')}>
           <span className="ri-t">全部课程</span>
           <span className="ri-r">{courses.length ? right(left, known || left > 0, false, all.reduce((sum, item) => sum + item.shixun.length, 0), all.reduce((sum, item) => sum + item.done, 0)) : null}</span>
-          <span className="ri-m">{running ? '正在做作业' : !courses.length ? (coursesState === 'error' ? '课程没同步上' : '正在读课程…') : left ? '没做完的按截止时间排' : known ? '全部做完了' : '正在读每门课的作业…'}</span>
+          <span className="ri-m">{running ? '正在做作业' : !courses.length ? (coursesState === 'error' ? '没读到课程' : '正在读课程…') : left ? '没做完的按截止时间排' : known ? '全部做完了' : '正在读每门课的作业…'}</span>
         </button>
         <div className="rl-sec"><span>我的课程</span><span className="num">{courses.length || ''}</span></div>
         {shown.map(course => {
@@ -104,7 +104,7 @@ function KeyNote() {
   return (
     <div className="snote">
       <Icon name="bang" />
-      <span className="grow">{needsModel ? '模型服务还没选模型' : '还没设置模型 key'}：云端题库里有答案的关照常做，题库里没有的关会等你设置。</span>
+      <span className="grow">{needsModel ? '还没选模型' : '还没设置模型'}：云端题库里有答案的关照常做，题库里没有的关会等你设置好。</span>
       <button type="button" className="btn sm ghost" onClick={() => openHelp('source')}>答案从哪来</button>
       <button type="button" className="btn sm" onClick={() => openSettings('model')}>去设置</button>
     </div>
@@ -141,7 +141,7 @@ function HomeworkRow({ course, homework, tag = false, pickable = false }: { cour
       <CountCells cells={cells} note={note} small={tag} />
       <span className="row-r">
         {done ? <span className="done">满分</span>
-          : view.total !== undefined ? <><span className="num">{view.done} / {view.total}</span> 关</> : '待核对'}
+          : view.total !== undefined ? <><span className="num">{view.done} / {view.total}</span> 关</> : <span {...tip('还没读到要做几关', '刷新课程会再读一次')}>— 关</span>}
       </span>
       {pickable ? (can
         ? <button type="button" className={on ? 'box on' : 'box'} aria-label={`选中 ${homework.name}`} aria-pressed={on} onClick={() => togglePick(homework.id)} />
@@ -179,9 +179,9 @@ export function Overview() {
     ? <button type="button" className="btn" onClick={() => { selectTask(running.id); setTab('progress'); }}><Icon name="tasks" />看进度</button>
     : todo.length || !known
       ? <button type="button" className="btn red" disabled={!courses.length} onClick={askStartAll}><Icon name="play" />完成全部作业</button>
-      : <button type="button" className="btn" disabled={coursesState === 'loading'} onClick={() => void loadCourses(true)}><Icon name="refresh" />重新同步</button>;
+      : <button type="button" className="btn" disabled={coursesState === 'loading'} onClick={() => void loadCourses(true)}><Icon name="refresh" />刷新课程</button>;
   const meta = !courses.length
-    ? coursesState === 'error' ? '课程没同步上，点右边重新同步。' : '正在读你的课程…'
+    ? coursesState === 'error' ? '没读到课程，点右边的“刷新课程”再读一次。' : '正在读你的课程…'
     : todo.length
       ? <>还有 <span className="hl num">{todo.length} 份</span>作业没做完，在 <span className="num">{busyCourses}</span> 门课里。{nearest ? <>最近的截止：<span className="num">{deadline(nearest.deadline)}</span>。</> : null}{known ? null : ' 还有几门课在读。'}</>
       : known ? '没有要做的作业了。' : '正在读每门课的作业…';
@@ -206,11 +206,11 @@ export function Overview() {
           <div className="sheet">
             <div className="empty">
               {done === total ? <span className="seal">全部<br />完成</span> : null}
-              <p><b>{!total ? '现在没有要做的作业。' : done === total ? `${total} 份作业都做完了。` : '能做的都做完了，没做完的已经截止。'}</b><br />老师发了新作业，点一下“重新同步”，再点“完成全部作业”就行。</p>
+              <p><b>{!total ? '现在没有要做的作业。' : done === total ? `${total} 份作业都做完了。` : '能做的都做完了，没做完的已经截止。'}</b><br />老师发了新作业，点一下“刷新课程”，再点“完成全部作业”就行。</p>
             </div>
           </div>
         ) : (
-          <div className="loading" role="status"><Spinner />{coursesState === 'error' ? '课程没同步上。' : '正在读作业…'}</div>
+          <div className="loading" role="status"><Spinner />{coursesState === 'error' ? '没读到课程。' : '正在读作业…'}</div>
         )}
       </div>
     </section>
@@ -287,7 +287,7 @@ export function CourseView({ course }: { course: Course }) {
         </div>
         <div className="sheet">{body}</div>
         {ctab === 'lab' && work.shixun.length ? <Legend>{inRun ? null : <span style={{ marginLeft: 'auto' }}>勾选几份，可以只做这几份</span>}</Legend> : null}
-        {ctab === 'doc' && work.common.length ? <p className="legal">图文作业只看状态，不代做；交了以后由老师批阅。</p> : null}
+        {ctab === 'doc' && work.common.length ? <p className="legal">图文作业要你自己在头歌上写；这里只显示交没交，交了以后由老师批阅。</p> : null}
         {ctab === 'exam' && exercises?.length ? <p className="legal">在线考试要单独开始，不包含在“完成全部作业”里。</p> : null}
       </div>
     </section>
@@ -305,7 +305,7 @@ function CommonRow({ course, homework }: { course: Course; homework: Homework })
         <span className="row-m">{[homework.status, due].filter(Boolean).join(' · ')}</span>
       </div>
       <button type="button" className="link" onClick={() => openExternal(commonUrl(course.identifier, homework))}>在头歌查看<Icon name="external" /></button>
-      <span className="row-r">{submitted ? <span className="done">已提交</span> : homework.submissionStatus === 'not_submitted' ? '待提交' : '状态待确认'}</span>
+      <span className="row-r">{submitted ? <span className="done">已提交</span> : homework.submissionStatus === 'not_submitted' ? '没交' : <span {...tip('头歌没说交没交', '点“在头歌查看”看一眼')}>不清楚</span>}</span>
     </div>
   );
 }

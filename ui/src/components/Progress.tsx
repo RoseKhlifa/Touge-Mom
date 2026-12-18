@@ -7,8 +7,8 @@ import { clockOf, dayOf, secondsSince, stopwatch } from '../format';
 import { useNow } from '../hooks';
 import { Icon } from '../icons';
 import { useApp } from '../store';
-import { courseUrl, itemMark, itemReason, jobMark, jobWhy, levelCells } from '../work';
-import { Legend, LevelCells, Mark, Spinner } from './bits';
+import { courseUrl, itemCause, itemMark, itemReason, jobCause, jobMark, jobWhy, levelCells } from '../work';
+import { Legend, LevelCells, Mark, Spinner, tip } from './bits';
 
 /** The tasks the progress page lists, newest first; collection runs are not tasks. */
 function serviceJobs(jobs: AnswerJob[]): AnswerJob[] {
@@ -28,10 +28,15 @@ export function resultText(job: AnswerJob): string {
   const share = progress.unit === '份作业' ? '份' : progress.unit;
   const tally = progress.total ? `完成 ${progress.completed} / ${progress.total} ${share}` : '';
   if (pendingJob(job)) return progress.total ? `第 ${Math.min(progress.total, progress.completed + 1)} / ${progress.total} ${share}` : '正在安排';
-  if (job.request.scope === 'exercise') return { submitted: '已交卷', awaiting_review: '已交卷 · 待公布成绩', graded: '成绩已公布' }[status as string] ?? (status === 'stopped' ? '已停止' : '没有交卷');
+  if (job.request.scope === 'exercise') return { submitted: '已交卷', awaiting_review: '已交卷 · 待公布成绩', graded: '成绩已公布' }[status as string] ?? (status === 'stopped' ? '已停止' : '这次没交卷');
   if (status === 'completed') return progress.total && progress.unit === '份作业' ? `${progress.total} 份全部完成` : '全部完成';
   if (status === 'stopped') return tally ? `已停止 · ${tally}` : '已停止';
-  return tally || '没有做完';
+  return tally || '这次没做完';
+}
+
+/** The code behind a cause the run could not name: small, for a bug report. */
+function Cause({ code }: { code: string }) {
+  return code ? <span className="cause num" {...tip('原因代码', '反馈问题时附上它')}>{code}</span> : null;
 }
 
 function levelTally(job: AnswerJob): { done: number; total: number } {
@@ -96,11 +101,11 @@ function Actions({ job, courses }: { job: AnswerJob; courses: Course[] }) {
   const course = job.request.scope !== 'all' && job.request.course ? courses.find(item => item.identifier === job.request.course) : undefined;
   const open = course ? <button type="button" className="btn ghost" onClick={() => openExternal(courseUrl(course.identifier))}>在头歌查看<Icon name="external" /></button> : null;
   if (action === 'cancel' || action === 'stopping') return <button type="button" className="btn" disabled><Spinner />正在停下</button>;
-  if (action === 'retry') return <button type="button" className="btn red" disabled><Spinner />正在重新开始</button>;
+  if (action === 'retry') return <button type="button" className="btn red" disabled><Spinner />正在开始</button>;
   if (canCancelJob(job)) return <><button type="button" className="btn" onClick={() => askStop(job)}><Icon name="stop" />停下</button></>;
   if (canRetryJob(job)) {
     const stopped = serviceStatus(job) === 'stopped';
-    return <><button type="button" className="btn red" onClick={() => retry(job)}><Icon name={stopped ? 'play' : 'restart'} />{stopped ? '接着做' : '重做没过的关'}</button>{open}</>;
+    return <><button type="button" className="btn red" onClick={() => retry(job)}><Icon name={stopped ? 'play' : 'restart'} />{stopped ? '接着做' : '重试没过的关'}</button>{open}</>;
   }
   return open;
 }
@@ -133,6 +138,7 @@ export function TaskView() {
     total ? `${done} / ${total} 关` : '',
   ].filter(Boolean).join(' · ');
   const reason = active ? '' : jobWhy(job);
+  const cause = active ? '' : jobCause(job);
   const retryAt = autoRetryNotice(job);
   const progress = job.progress ?? {};
   const stage = currentStage(job);
@@ -148,7 +154,7 @@ export function TaskView() {
       </div>
       <div className="mb">
         {active && missingKey ? (
-          <div className="snote"><Icon name="bang" /><span className="grow">{needsModel ? '模型服务还没选模型' : '还没设置模型 key'}：题库里没有答案的关会先等着。</span><button type="button" className="btn sm" onClick={() => openSettings('model')}>去设置</button></div>
+          <div className="snote"><Icon name="bang" /><span className="grow">{needsModel ? '还没选模型' : '还没设置模型'}：题库里没有答案的关会先等着。</span><button type="button" className="btn sm" onClick={() => openSettings('model')}>去设置</button></div>
         ) : null}
         {active ? (
           <div className="live">
@@ -157,7 +163,7 @@ export function TaskView() {
             {total ? <span className="num">{done} / {total} 关</span> : null}
           </div>
         ) : reason || retryAt ? (
-          <div className="snote"><Icon name="bang" /><span className="grow">{reason}{reason && retryAt ? '。' : ''}{retryAt ? `${retryAt}，做好的关不会重做。` : ''}</span></div>
+          <div className="snote"><Icon name="bang" /><span className="grow">{reason}{reason && retryAt ? '。' : ''}{retryAt ? `${retryAt}，做好的关不会重做。` : ''}<Cause code={cause} /></span></div>
         ) : null}
         {items.length ? (
           <>
@@ -165,6 +171,7 @@ export function TaskView() {
               {items.map((item, index) => {
                 const cells = levelCells(item, active);
                 const why = itemReason(item, active);
+                const cause = itemCause(item, active);
                 const state = itemMark(item, active);
                 const ok = cells.filter(cell => cell.state === 'ok').length;
                 // Only a task over every course names each assignment's course; otherwise the title above does.
@@ -174,7 +181,7 @@ export function TaskView() {
                     <Mark state={state} />
                     <div className="row-main">
                       <span className="row-t">{item.title || `第 ${index + 1} 份作业`}</span>
-                      {where || why ? <span className="row-m">{where}{why ? <>{where ? ' · ' : ''}<span className="why">{why}</span></> : null}</span> : null}
+                      {where || why ? <span className="row-m">{where}{why ? <>{where ? ' · ' : ''}<span className="why">{why}</span><Cause code={cause} /></> : null}</span> : null}
                     </div>
                     <LevelCells cells={cells} />
                     <span className="row-r">{state === 'ok' ? <span className="done">满分</span> : cells.length ? <><span className="num">{ok} / {cells.length}</span> 关</> : ''}</span>

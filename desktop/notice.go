@@ -51,7 +51,7 @@ var noticeReasons = map[string]string{
 	"score_withheld":       "答案通过了评测，但头歌这关没给满分",
 	"resource_gone":        "题目依赖的网页已经失效，需要老师处理",
 	"workspace_changed":    "这关的程序会改动头歌代码仓库里的数据，这次没能评测，重试时会先重置代码仓库",
-	"model_key_required":   "题库里没有现成的答案，要在设置里填写 API key 才能做",
+	"model_key_required":   "题库里没有现成的答案，设置好模型以后才能做",
 	"unsupported":          "这部分暂不支持自动完成",
 	"image_unavailable":    "有题目的图片没下载下来，可以直接重试",
 	"image_unsupported":    "有题目的图片读不了，先跳过了",
@@ -62,13 +62,13 @@ var noticeReasons = map[string]string{
 	"paper_changed":        "试卷有变化，可以直接重试",
 	"unanswered":           "试卷里还有题没作答，没有交卷",
 	"storage_failed":       "做题记录没能保存，可以直接重试",
-	"quota_reached":        "到了本次处理上限，剩下的可以再执行",
+	"quota_reached":        "这次做到了上限，剩下的可以直接重试",
 	"spend_limit_question": "有的题花到了你设的每题上限，先放下了",
 	"spend_limit_month":    "本月的模型花费到了你设的上限",
 	"spend_limit_task":     "这次任务的模型花费到了你设的上限",
 	"deadline_passed":      "已经截止",
 	"paused_cooldown":      "上次失败后没有新进展，已暂停重试",
-	"interrupted":          "处理被中断，可以直接重试",
+	"interrupted":          "做到一半被打断了，可以直接重试",
 }
 
 // beijing is the time zone of the window's times (Educoder's).
@@ -96,7 +96,7 @@ func noticeText(n web.JobNotice, now time.Time) (title, body string) {
 			body += "。"
 		}
 	case n.Exam:
-		title, body = name+"没有交卷", why(n, now)
+		title, body = name+"没交卷", why(n, now)
 	case n.Homeworks > 1 && n.Done:
 		title, body = fmt.Sprintf("%d 份作业都做完了", n.Homeworks), titles(n)+"。"
 	case n.Homeworks > 1:

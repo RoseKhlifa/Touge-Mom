@@ -29,7 +29,7 @@ function Steps({ step }: { step: 1 | 2 }) {
 function Pitch() {
   return (
     <div className="fr-left">
-      <h2>选好课程，<br />剩下的<em>交给我们</em>。</h2>
+      <h2>选好课程，<br />剩下的<em>交给头歌妈妈</em>。</h2>
       <p>用头歌账号登录，挑出没做完的作业。程序开着就会一直做下去，每一份、每一关都看得到。</p>
       <SourceCards />
       <p className="fr-more"><button type="button" className="link" onClick={() => openHelp('source')}><Icon name="help" />答案从哪来，花不花钱？</button></p>
@@ -388,7 +388,7 @@ function ModelStep() {
         还没有 key？<button type="button" className="link" onClick={() => openHelp('key')}>怎么申请 DeepSeek key</button>。每道题默认最多花 0.5 元，可以在设置里改。
       </p>
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-        <button type="button" className="btn ghost" onClick={finishFirstRun}>先跳过，只做题库里有的</button>
+        <button type="button" className="btn ghost" onClick={finishFirstRun}>先跳过，只做题库里有答案的</button>
         <button type="button" className="btn red" disabled={!passed && !(configured && test?.error === 'unsupported')} onClick={finishFirstRun}>下一步</button>
       </div>
     </div>

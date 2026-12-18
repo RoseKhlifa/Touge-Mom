@@ -12,8 +12,6 @@ export function loginErrorText(error: unknown, mode: LoginMode): string {
     AUTH_FAILED: mode === 'sms' ? '手机号或验证码不正确，或验证码已失效。' : '账号或密码不正确，请检查后重新登录。',
     SMS_BINDING_REQUIRED: '该手机号需要先在头歌官网完成账号绑定，再使用验证码登录。',
     SMS_RESTRICTED: '头歌暂不允许该账号使用验证码登录，请前往头歌官网处理登录限制。',
-    USER_SUSPENDED: '账号服务暂不可用，请联系服务人员。',
-    ACCOUNT_DISABLED: '账号服务暂不可用，请联系服务人员。',
     LOGIN_RATE_LIMITED: '登录有点频繁，请稍后再试。',
   };
   return messages[code(error)] || '登录暂未完成，请稍后再试。';
@@ -37,7 +35,6 @@ export function wechatErrorText(error: unknown): string {
     WECHAT_LOGIN_UNAVAILABLE: '微信登录暂时不可用，请稍后重新获取二维码或选择其他登录方式。',
     WECHAT_LOGIN_FAILED: '微信登录暂未完成，请重新获取二维码。',
     LOGIN_RATE_LIMITED: '获取二维码或登录太频繁，请稍后再试。',
-    ACCOUNT_DISABLED: '账号服务暂不可用，请联系服务人员。',
   };
   return messages[code(error)] || '微信登录暂未完成，请重新获取二维码。';
 }

@@ -11,7 +11,7 @@ export const helpTopics: [HelpTopic, string, ReactNode][] = [
     <SourceList />
     <p>题库里的答案交上去，同样要过头歌的正式评测；没过的话，再请 AI 重写。</p>
     <ul>
-      <li><b>不填 key 能用吗？</b>能。题库里有答案的关照常做，没有的先放着；以后填了 key，在“进度”里点“重做没过的关”就行。</li>
+      <li><b>不填 key 能用吗？</b>能。题库里有答案的关照常做，没有的先放着；以后填了 key，在“进度”里点“重试没过的关”就行。</li>
       <li><b>会花多少钱？</b>只有请 AI 做的关花钱，从你的 key 里扣。一道题一般几分钱；每道题默认最多花 0.5 元，可以在设置 → 花费里改，每道题花了多少也在那里看。</li>
       <li><b>能不分享吗？</b>能，在设置 → 云端题库里关掉，照样能查题库。分享的只有题目、答案和对错，不带你的账号和姓名。</li>
     </ul>
@@ -51,8 +51,8 @@ export const helpTopics: [HelpTopic, string, ReactNode][] = [
     <p>在别人也用的电脑上，别勾“记住密码”和“自动登录”；用完退出登录，再把账号从列表里删掉。</p>
   </>],
   ['attention', '“需要注意”是什么意思', <>
-    <p>这一关这次没拿到分，旁边会写原因，比如头歌评测排队太久、还没设置模型 key。</p>
-    <p>能自动重试的会自动重试；也可以在“进度”里打开那次任务，点“重做没过的关”。</p>
+    <p>这一关这次没拿到分，旁边会写原因，比如头歌评测排队太久、还没设置模型。</p>
+    <p>能自动重试的会自动重试；也可以在“进度”里打开那次任务，点“重试没过的关”。</p>
   </>],
   ['closing', '关掉窗口、睡眠或关机会怎样', <>
     {shell === 'mac'
@@ -72,7 +72,7 @@ export const helpTopics: [HelpTopic, string, ReactNode][] = [
   ['keys', '快捷键', <>
     <div className="keys">
       <span><kbd>{modKey}</kbd> + <kbd>,</kbd></span><span>打开设置</span>
-      <span><kbd>F5</kbd></span><span>重新同步课程</span>
+      <span><kbd>F5</kbd></span><span>刷新课程</span>
       <span><kbd>F1</kbd></span><span>打开帮助</span>
       <span><kbd>{modKey}</kbd> + <kbd>1</kbd> / <kbd>2</kbd></span><span>切换课程、进度</span>
       <span><kbd>Esc</kbd></span><span>关掉弹出的窗口</span>

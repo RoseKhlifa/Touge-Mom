@@ -12,17 +12,24 @@ export interface Cell { state: CellState; title: string; detail: string }
 const educoder = 'https://www.educoder.net';
 
 /**
- * whyText says why a level or an assignment is unfinished: its reason's own
- * line, or, for a reason the page cannot name, that it went wrong and the
- * code behind it. The program is the student's, and no one else looks at
- * its records, so it never says someone is following it up.
+ * whyText says why a level or an assignment is unfinished, in its reason's
+ * own line; a reason the page cannot name reads as the generic one. The
+ * program is the student's, and no one else looks at its records, so it never
+ * says someone is following it up.
  */
 export function whyText(item?: Pick<ProgressItem, 'reason' | 'cause'>): string {
   if (!item?.reason && !item?.cause) return '';
-  const known = knownReasonText(item.reason);
-  if (known) return known;
-  const code = item.cause && /^[a-z][a-z0-9_]{0,63}$/.test(item.cause) ? `（原因代码 ${item.cause}）` : '';
-  return `出错停下了${code}，可以直接重试；还不行请到 GitHub 反馈`;
+  return knownReasonText(item.reason) || knownReasonText('service_followup');
+}
+
+/**
+ * causeCode is the code behind a reason the run could not name, for a bug
+ * report; the line itself (whyText) leaves it out. Only a well-formed code
+ * is shown.
+ */
+export function causeCode(item?: Pick<ProgressItem, 'reason' | 'cause'>): string {
+  if (!item?.cause || knownReasonText(item.reason) && item.reason !== 'service_followup') return '';
+  return /^[a-z][a-z0-9_]{0,63}$/.test(item.cause) ? item.cause : '';
 }
 
 /**
@@ -34,7 +41,19 @@ export function jobWhy(job: AnswerJob): string {
   if (pendingJob(job)) return '';
   const result = job.result ?? {};
   if (serviceStatus(job) === 'support' && result.attention === 'upstream_question_conflict') return knownReasonText('question_conflict');
-  return whyText({ reason: typeof result.reason === 'string' ? result.reason : '', cause: typeof result.cause === 'string' ? result.cause : '' });
+  return whyText(jobReason(job));
+}
+
+/** The reason and cause a stopped task gave, as one level would. */
+function jobReason(job: AnswerJob): Pick<ProgressItem, 'reason' | 'cause'> {
+  const result = job.result ?? {};
+  return { reason: typeof result.reason === 'string' ? result.reason : '', cause: typeof result.cause === 'string' ? result.cause : '' };
+}
+
+/** The code behind the line jobWhy gives, when the run could not name the cause. */
+export function jobCause(job: AnswerJob): string {
+  if (pendingJob(job) || serviceStatus(job) === 'support' && job.result?.attention === 'upstream_question_conflict') return '';
+  return causeCode(jobReason(job));
 }
 
 /** The tasks on the page now: under way or waiting for the student; the rest is history. */
@@ -170,7 +189,7 @@ export function homeworkView(course: string, homework: Homework, jobs: AnswerJob
  */
 export function countCells(view: HomeworkView): { cells: CellState[]; note: string } {
   const { done, total } = view;
-  if (done === undefined || total === undefined) return { cells: [], note: '必做关卡还没核对' };
+  if (done === undefined || total === undefined) return { cells: [], note: '必做几关还没读到' };
   const cells: CellState[] = Array.from({ length: total }, (_, index) => index < done ? 'ok' : '');
   if (done < total && view.mark === 'now') cells[done] = 'now';
   else if (done < total && view.mark === 'warn') cells[done] = 'warn';
@@ -213,13 +232,28 @@ export function itemMark(item: ProgressItem, active: boolean): MarkState {
   return active ? 'todo' : 'warn';
 }
 
+/**
+ * The level an assignment's row explains: the first one the task stopped at,
+ * or none, when the row speaks for the whole assignment.
+ */
+function stopLevel(item: ProgressItem): ProgressItem | undefined {
+  const level = (item.levels ?? []).find(value => progressTone(value.status) === 'support' && value.reason !== 'not_reached');
+  return level?.reason || level?.cause ? level : undefined;
+}
+
 /** The first reason a task gave inside one assignment, for its row. */
 export function itemReason(item: ProgressItem, active: boolean): string {
   if (active && progressTone(item.status) !== 'support') return '';
-  const level = (item.levels ?? []).find(value => progressTone(value.status) === 'support' && value.reason !== 'not_reached');
-  const reason = whyText(level?.reason || level?.cause ? level : item);
+  const level = stopLevel(item);
+  const reason = whyText(level ?? item);
   if (!reason) return '';
   return level?.position ? `第 ${level.position} 关：${reason}` : reason;
+}
+
+/** The code behind the line itemReason gives, when the run could not name the cause. */
+export function itemCause(item: ProgressItem, active: boolean): string {
+  if (active && progressTone(item.status) !== 'support') return '';
+  return causeCode(stopLevel(item) ?? item);
 }
 
 export type JobMark = 'run' | 'ok' | 'warn' | 'off';

@@ -28,7 +28,7 @@ func TestNoticeTextSaysWhatHappenedAndWhatNext(t *testing.T) {
 		{web.JobNotice{Titles: []string{"列表练习", "函数入门"}, Homeworks: 2, Unfinished: 1, Reason: "answer_unavailable"}, "有 1 份作业没做完", "没能生成通过的答案。"},
 		{web.JobNotice{Exam: true, Titles: []string{"期中测验"}, Done: true, Score: "90", MaxScore: "100"}, "《期中测验》已交卷", "得分 90 / 100。"},
 		{web.JobNotice{Exam: true, Done: true}, "这场考试已交卷", "成绩以头歌公布为准。"},
-		{web.JobNotice{Exam: true, Titles: []string{"期中测验"}, Reason: "deadline_passed"}, "《期中测验》没有交卷", "已经截止。"},
+		{web.JobNotice{Exam: true, Titles: []string{"期中测验"}, Reason: "deadline_passed"}, "《期中测验》没交卷", "已经截止。"},
 	}
 	for _, c := range cases {
 		title, body := noticeText(c.notice, now)

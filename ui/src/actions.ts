@@ -377,12 +377,12 @@ export async function loadCourses(force = false): Promise<void> {
         void courseCache.getHomeworks(identifier, true).catch(() => {});
         void courseCache.getExercises(identifier, true).catch(() => {});
       }
-      toast(`课程已经同步：${courses.length} 门课。`);
+      toast(`课程刷新好了：${courses.length} 门课。`);
     }
   } catch (error) {
     if (mine !== session || expired(error)) return;
     set({ coursesState: 'error' });
-    toast(`课程没同步上：${message(error, '请稍后再试')}`, 'warn', 5000);
+    toast(`没读到课程：${message(error, '请稍后再试')}`, 'warn', 5000);
   }
 }
 
@@ -498,12 +498,12 @@ function startFacts(): string[] {
   const local = get().local;
   const limit = local?.spending.questionLimitFen ?? 0;
   const model = !local || local.model.configured
-    ? `没有答案的用模型来做，${limit > 0 ? `每道题最多花 ${yuan(limit)} 元` : '每道题不设花费上限'}。`
-    : local.model.needsModel ? '模型服务还没选模型：题库里没有答案的关会先等着。' : '还没设置模型：题库里没有答案的关会先等着。';
+    ? `没有答案的请 AI 做，${limit > 0 ? `每道题最多花 ${yuan(limit)} 元` : '每道题不设花费上限'}。`
+    : local.model.needsModel ? '还没选模型：题库里没有答案的关会先等着。' : '还没设置模型：题库里没有答案的关会先等着。';
   const closing = !local?.background?.closeToTray ? '退出程序以后，下次打开接着做。' : shell === 'mac' ? '关掉窗口也会在后台接着做。' : '关掉窗口也会收进托盘接着做。';
   return ['云端题库里有答案的关直接用，不花钱。', model, '已经满分的关会跳过，选做的关不做。', `程序开着就会一直做；${closing}`];
 }
-const startLabel = (): string => get().local && !get().local?.model.configured ? '先做题库里有的' : '开始做';
+const startLabel = (): string => get().local && !get().local?.model.configured ? '只做题库里有答案的' : '开始做';
 const busy = (text: string): boolean => {
   if (get().creating) return true;
   if (get().jobs.some(job => serviceJob(job) && pendingJob(job) && job.request.scope !== 'exercise')) {
@@ -563,7 +563,7 @@ export function askStop(job: AnswerJob): void {
   if (!canCancelJob(job) || get().jobActions[job.id]) return;
   confirm({
     icon: 'stop', title: '停下这次任务？', warn: true, confirm: '停下', cancel: '继续做',
-    lead: '已经做完的关会保留。停下以后可以重新开始，做过的会跳过。',
+    lead: '已经做完的关会保留。停下以后可以接着做，做过的会跳过。',
     run: () => void jobAction(job, 'cancel'),
   });
 }
@@ -585,12 +585,12 @@ async function jobAction(job: AnswerJob, action: 'retry' | 'cancel'): Promise<vo
       if (action === 'cancel' && pendingJob(next)) jobActions[next.id] = 'stopping';
       return { jobActions, jobs: [next, ...state.jobs.filter(item => item.id !== next.id)], taskSel: next.id, jobDetail: null };
     });
-    if (action === 'retry') toast('接着做没做完的关，做好的会跳过。');
+    if (action === 'retry') toast(serviceStatus(job) === 'stopped' ? '接着做了，做好的关会跳过。' : '开始重试没过的关，做好的关会跳过。');
     else if (!pendingJob(next)) toast('已经停下。做完的关都保留着。');
   } catch (error) {
     if (mine !== session || expired(error)) return;
     set(state => { const jobActions = { ...state.jobActions }; delete jobActions[job.id]; return { jobActions }; });
-    toast(action === 'retry' ? `没能重新开始：${message(error, '请稍后再试')}` : `没能停下：${message(error, '请稍后再试')}`, 'warn', 6000);
+    toast(action === 'retry' ? `没能开始：${message(error, '请稍后再试')}` : `没能停下：${message(error, '请稍后再试')}`, 'warn', 6000);
   }
   void loadJobs();
 }

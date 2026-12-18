@@ -118,14 +118,19 @@ export function sampleApi(scene: string): EducoderApi {
       calls: [call(6 * day, 'deepseek-flash', 4100, 0, 1900, 300, 0, false)] }),
   ];
 
+  // One assignment whose required levels Educoder did not give this time.
+  const unread = (sample: Sample): boolean => sample.id === 302 && scene !== 'done';
   const homework = (sample: Sample): Homework => ({
     id: sample.id, name: sample.name, homeworkKind: 'shixun', automaticSupported: true, status: '进行中', deadline: sample.deadline, canEnter: true,
     challengeCount: sample.levels.length, finishedChallengeCount: sample.levels.filter(mark => mark === 'ok').length,
-    requiredChallengeCount: sample.levels.length, finishedRequiredChallengeCount: sample.levels.filter(mark => mark === 'ok').length, requiredProgressKnown: true,
+    ...(unread(sample) ? { requiredProgressKnown: false } : {
+      requiredChallengeCount: sample.levels.length, finishedRequiredChallengeCount: sample.levels.filter(mark => mark === 'ok').length, requiredProgressKnown: true,
+    }),
   });
   const common: Record<string, Homework[]> = {
     ds2026: [{ id: 151, name: '课程设计报告', homeworkKind: 'common', submissionStatus: 'not_submitted', status: '提交中', deadline: '2026-12-28 23:59' }],
-    os2026: [{ id: 251, name: '实验总结', homeworkKind: 'common', submissionStatus: 'submitted', status: '已提交', deadline: '2026-12-12 23:59' }],
+    os2026: [{ id: 251, name: '实验总结', homeworkKind: 'common', submissionStatus: 'submitted', status: '已提交', deadline: '2026-12-12 23:59' },
+      { id: 252, name: '学习心得', homeworkKind: 'common', submissionStatus: 'unknown', status: '提交中', deadline: '2026-12-30 23:59' }],
   };
   const exams: Record<string, Exercise[]> = {
     db2026: [{ id: 901, name: '期中测验', status: '进行中', submitted: false, scoreKnown: false, totalQuestions: 20, deadline: '2026-12-26 20:00', available: true }],
@@ -148,9 +153,11 @@ export function sampleApi(scene: string): EducoderApi {
       const done = sample.levels.filter(mark => mark === 'ok').length;
       const at = sample.levels.findIndex(mark => mark !== 'ok');
       const status = done === sample.levels.length ? 'completed' : id === current ? 'processing' : active ? 'waiting' : 'support';
-      const reason = status === 'support' ? (sample.levels.includes('warn') ? 'platform_busy' : run.job.status === 'canceled' ? 'stopped' : 'retry_later') : undefined;
+      const unnamed = status === 'support' && id === 203 && run.job.status === 'failed';
+      const reason = status === 'support' ? (unnamed ? 'service_followup' : sample.levels.includes('warn') ? 'platform_busy' : run.job.status === 'canceled' ? 'stopped' : 'retry_later') : undefined;
       return {
         position: index + 1, title: sample.name, course_name: nameOf(sample.course), course: sample.course, homework_id: id, status, reason,
+        ...(unnamed ? { cause: 'sample_unknown_stop' } : {}),
         total_levels: sample.levels.length, completed_levels: done, current_position: id === current ? at + 1 : undefined,
         ...(detail ? {
           levels: sample.levels.map((mark, level) => ({

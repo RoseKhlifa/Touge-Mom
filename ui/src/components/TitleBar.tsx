@@ -16,7 +16,7 @@ function ModelPill() {
   if (!local.model.configured) {
     return (
       <button type="button" className="pill" data-fly="model" aria-haspopup="dialog" onClick={() => toggleFly('model')} {...tip(local.model.needsModel ? '还没选模型' : '还没设置模型', '云端题库里没有答案的关会先等着')}>
-        <span className="mk warn"><Icon name="bang" /></span>{local.model.needsModel ? '还没选模型' : '未设置模型'}<Icon name="down" />
+        <span className="mk warn"><Icon name="bang" /></span>{local.model.needsModel ? '还没选模型' : '还没设置模型'}<Icon name="down" />
       </button>
     );
   }

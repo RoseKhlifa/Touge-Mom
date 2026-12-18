@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { AnswerJob, Course, Exercise, Homework, ProgressItem } from '../../web/src/types';
-import { reasonText, stageLabel } from '../../web/src/progress';
+import { knownReasonText as reasonText, progressReasons, stageLabel } from '../../web/src/progress';
 import {
-  attention, commonUrl, countCells, courseWork, exerciseState, exerciseUrl, homeworkPickable, homeworkView, itemReason, jobMark, jobWhy, levelCells, whyText,
+  attention, causeCode, commonUrl, countCells, courseWork, exerciseState, exerciseUrl, homeworkPickable, homeworkView, itemCause, itemReason, jobCause, jobMark, jobWhy, levelCells, whyText,
 } from './work';
 
 const course: Course = { identifier: 'abc123', name: '示例课程' };
@@ -89,7 +89,7 @@ describe('countCells', () => {
   });
 
   it('draws nothing while the counts are unknown', () => {
-    expect(countCells({ mark: 'todo', reason: '' })).toEqual({ cells: [], note: '必做关卡还没核对' });
+    expect(countCells({ mark: 'todo', reason: '' })).toEqual({ cells: [], note: '必做几关还没读到' });
   });
 });
 
@@ -156,13 +156,27 @@ describe('attention', () => {
 });
 
 describe('whyText', () => {
+  const unnamed = '出错停下了，可以直接重试；还不行请到 GitHub 反馈';
   it('words every reason itself and never promises a follow-up', () => {
     expect(whyText({ reason: 'platform_busy' })).toBe(reasonText('platform_busy'));
-    expect(whyText({ reason: 'service_followup', cause: 'brand_new_code' })).toBe('出错停下了（原因代码 brand_new_code），可以直接重试；还不行请到 GitHub 反馈');
-    expect(whyText({ reason: 'some_future_category' })).toBe('出错停下了，可以直接重试；还不行请到 GitHub 反馈');
+    expect(whyText({ reason: 'service_followup', cause: 'brand_new_code' })).toBe(unnamed);
+    expect(whyText({ reason: 'some_future_category' })).toBe(unnamed);
     expect(whyText({ reason: 'service_followup', cause: '<b>x</b>' })).not.toContain('<b>');
     expect(whyText({})).toBe('');
     for (const reason of ['service_followup', 'needs_service', 'failed']) expect(whyText({ reason })).not.toMatch(/跟进|人工/);
+  });
+  it('keeps the code behind an unnamed cause out of the line, for a bug report', () => {
+    expect(causeCode({ reason: 'service_followup', cause: 'brand_new_code' })).toBe('brand_new_code');
+    expect(causeCode({ reason: 'some_future_category', cause: 'brand_new_code' })).toBe('brand_new_code');
+    expect(causeCode({ reason: 'platform_busy', cause: 'brand_new_code' })).toBe('');
+    expect(causeCode({ reason: 'service_followup', cause: '<b>x</b>' })).toBe('');
+    expect(causeCode({ reason: 'service_followup' })).toBe('');
+  });
+});
+
+describe('the reasons the client shows', () => {
+  it('never say that someone is following them up', () => {
+    for (const [code, line] of Object.entries(progressReasons)) expect(line, code).not.toMatch(/跟进|人工|我们|服务人员/);
   });
 });
 
@@ -170,7 +184,9 @@ describe('jobWhy', () => {
   const stopped = (result: AnswerJob['result']): AnswerJob => job({ status: 'failed', phase: 'completed', result });
   it('says why a task stopped in the same words as a level, never promising a follow-up', () => {
     expect(jobWhy(stopped({ service_status: 'support', reason: 'platform_busy' }))).toBe(reasonText('platform_busy'));
-    expect(jobWhy(stopped({ service_status: 'support', reason: 'service_followup', cause: 'brand_new_code' }))).toBe('出错停下了（原因代码 brand_new_code），可以直接重试；还不行请到 GitHub 反馈');
+    expect(jobWhy(stopped({ service_status: 'support', reason: 'service_followup', cause: 'brand_new_code' }))).toBe('出错停下了，可以直接重试；还不行请到 GitHub 反馈');
+    expect(jobCause(stopped({ service_status: 'support', reason: 'service_followup', cause: 'brand_new_code' }))).toBe('brand_new_code');
+    expect(jobCause(stopped({ service_status: 'support', reason: 'platform_busy', cause: 'brand_new_code' }))).toBe('');
     expect(jobWhy(stopped({ service_status: 'support', reason: 'service_followup' }))).not.toMatch(/跟进|人工/);
     expect(jobWhy(stopped({ service_status: 'support', attention: 'upstream_question_conflict' }))).toBe(reasonText('question_conflict'));
     expect(jobWhy(stopped({ service_status: 'completed' }))).toBe('');
@@ -202,6 +218,10 @@ describe('levelCells', () => {
     expect(cells[1].detail).toBe(reasonText('image_unavailable'));
     expect(cells[3].detail).toBe('还没做：这次停在了第 2 关');
     expect(itemReason(stopped, false)).toBe(`第 2 关：${reasonText('image_unavailable')}`);
+    expect(itemCause(stopped, false)).toBe('');
+    const unnamed = item(1, 'support', { levels: [{ status: 'support', reason: 'service_followup', cause: 'brand_new_code', position: 3 }] });
+    expect(itemReason(unnamed, false)).toBe('第 3 关：出错停下了，可以直接重试；还不行请到 GitHub 反馈');
+    expect(itemCause(unnamed, false)).toBe('brand_new_code');
   });
 
   it('turns an unfinished level into attention once the task has stopped', () => {

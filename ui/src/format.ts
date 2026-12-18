@@ -142,7 +142,7 @@ export function balanceText(result: ModelTestResult | null): string {
  */
 export function cloudState(cloud: LocalCloudState): { word: string; title: string; detail: string; warn: boolean } {
   if (!cloud.enabled) return { word: '没有接入', title: '没有接入', detail: '这个版本没有配云端题库，每一关都用模型做', warn: true };
-  if (cloud.tooOld) return { word: '需要更新', title: '这个版本需要更新', detail: `云端题库不再为这个版本服务，也开始不了新的任务；请更新到 ${cloud.minimumVersion || '最新版本'}`, warn: true };
+  if (cloud.tooOld) return { word: '需要更新', title: '这个版本需要更新', detail: `这个版本太旧，用不了云端题库，也开始不了新的任务；更新到 ${cloud.minimumVersion || '最新版本'} 就好`, warn: true };
   if (!cloud.reachable) return { word: '连不上', title: '暂时连不上', detail: '每一关会直接用模型做，连上以后自动恢复', warn: true };
   return { word: '正常', title: '连接正常', detail: '每一关先查这里，有答案的直接用，不花模型的钱', warn: false };
 }

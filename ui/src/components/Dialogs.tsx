@@ -260,7 +260,7 @@ function HelpDialog() {
         <article className="help-art" key={topic}><h4>{title}</h4>{body}</article>
       </div>
       <div className="dlg-f">
-        <span className="start">还有问题？到 GitHub 反馈，我们会看。</span>
+        <span className="start">还有问题？到 GitHub 写清楚经过，提给开发者。</span>
         <button type="button" className="btn" onClick={() => openExternal(links.issues)}>打开 GitHub Issues<Icon name="external" /></button>
         <button type="button" className="btn" onClick={closeLayer}>关闭</button>
       </div>

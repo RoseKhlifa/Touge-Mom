@@ -49,7 +49,7 @@ function ModelPage() {
     lead: '清除以后，云端题库里没有答案的关会先放着，等你再填一个 key。',
     run: () => void saveLocal({ clear_api_key: true }, 'key 已经清除了。'),
   });
-  const lastTest = testing ? '正在测试…' : test ? `上次测试：${modelTestText(test)}（${clockOf(new Date(testAt).toISOString())}）` : configured ? '还没测试过' : '先填好 key';
+  const lastTest = testing ? '正在测试…' : test ? `${modelTestText(test)}（${clockOf(new Date(testAt).toISOString())} 测的）` : configured ? '还没测试过' : '先填好 key';
   const testTone = test ? (test.ok && !test.missing ? 'ok' : 'warn') : undefined;
   const deepseek = deepSeekAddress(m.baseUrl);
   return (
@@ -61,7 +61,7 @@ function ModelPage() {
       <Sub>API key</Sub>
       <div className="cards">
         <Card icon="key" title="模型 API key" tone={configured ? 'ok' : 'warn'}
-          desc={configured ? <>已填写 <span className="num">{m.keyHint}</span>{memory ? ' · 这台电脑记不住 key，关掉程序以后要重新填' : ''}</> : '还没填写。云端题库里没有答案的关要用它请 AI 来做'}>
+          desc={configured ? <>已填写 <span className="num">{m.keyHint}</span>{memory ? ' · 这台电脑记不住 key，关掉程序以后要重新填' : ''}</> : '还没填写。云端题库里没有答案的关要用它请 AI 做'}>
           {configured ? <><button type="button" className="btn sm" onClick={() => setEditing(value => !value)}>{editing ? '取消' : '更换'}</button><button type="button" className="btn sm ghost" disabled={saving} onClick={clearKey}>清除</button></> : null}
         </Card>
         {!configured || editing ? (
@@ -284,10 +284,10 @@ function SpendPage() {
       <Sub>上限</Sub>
       <div className="cards">
         <Card icon="wallet" title="每道题最多花" desc="一道题花到这么多还没做出来，就先放下，接着做别的题；空着表示不限">{limitInput('question', question, setQuestion, '每道题最多花多少元')}</Card>
-        <Card icon="clock" title="每月最多花" desc="到了上限，需要模型的关都会停下，云端题库里有答案的照常做；空着表示不限">{limitInput('month', month, setMonth, '每月最多花多少元')}</Card>
+        <Card icon="clock" title="每月最多花" desc="到了上限，要请 AI 做的关都会停下，云端题库里有答案的照常做；空着表示不限">{limitInput('month', month, setMonth, '每月最多花多少元')}</Card>
       </div>
       <SpendingLog />
-      <p className="legal">只算调用模型的钱，从你自己的 key 里扣；云端题库里有答案的关不花钱。金额按用量估算，实际以模型平台的账单为准。</p>
+      <p className="legal">只算请 AI 做题的钱，从你自己的 key 里扣；云端题库里有答案的关不花钱。金额按用量估算，实际以模型平台的账单为准。</p>
     </>
   );
 }
@@ -325,7 +325,7 @@ function SpendingLog() {
       </Sub>
       {error ? <div className="warnline" role="status"><Icon name="bang" /><span>{error}</span></div> : null}
       {rows === null ? (error ? null : <div className="spl-empty"><Spinner />正在读花费记录…</div>)
-        : !rows.length ? <div className="spl-empty">还没有花过钱。云端题库里有答案的关不调用模型；请 AI 做的题，每道花了多少会记在这里。</div>
+        : !rows.length ? <div className="spl-empty">还没有花过钱。云端题库里有答案的关不花钱；请 AI 做的题，每道花了多少会记在这里。</div>
           : (
             <div className="sheet spl">
               {rows.map(q => {
