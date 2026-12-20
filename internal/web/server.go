@@ -198,15 +198,29 @@ type PaymentCreateRequest struct {
 	Type, OutTradeNo, NotifyURL, ReturnURL, Name, Param, ClientIP, Device string
 	MoneyFen                                                              int64
 }
-type PaymentCreateResult struct{ TradeNo, PayURL, QRCode, Scheme string }
+type PaymentCreateResult struct {
+	TradeNo string `json:"trade_no"`
+	PayURL  string `json:"payurl,omitempty"`
+	QRCode  string `json:"qrcode,omitempty"`
+	Scheme  string `json:"urlscheme,omitempty"`
+}
 type PaymentNotification struct {
-	PID, TradeNo, OutTradeNo, Type, Name, Status, Param string
-	MoneyFen                                            int64
+	PID        string `json:"pid"`
+	TradeNo    string `json:"trade_no"`
+	OutTradeNo string `json:"out_trade_no"`
+	Type       string `json:"type"`
+	Name       string `json:"name"`
+	Status     string `json:"trade_status"`
+	Param      string `json:"param,omitempty"`
+	MoneyFen   int64  `json:"money_fen"`
 }
 type PaymentOrderStatus struct {
-	TradeNo, OutTradeNo, Type, Param string
-	MoneyFen                         int64
-	Paid                             bool
+	TradeNo    string `json:"trade_no"`
+	OutTradeNo string `json:"out_trade_no"`
+	Type       string `json:"type"`
+	Param      string `json:"param,omitempty"`
+	MoneyFen   int64  `json:"money_fen"`
+	Paid       bool   `json:"paid"`
 }
 
 type Billing interface {
