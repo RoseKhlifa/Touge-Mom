@@ -1,6 +1,6 @@
 {
   "name": "educoder-workbench",
-  "version": "0.1.231",
+  "version": "0.1.233",
   "private": true,
   "type": "module",
   "description": "Browser TypeScript workbench for the Go Educoder service",
@@ -27,6 +27,8 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
+    "@types/qrcode": "^1.5.5",
+    "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zustand": "^5.1.0"
