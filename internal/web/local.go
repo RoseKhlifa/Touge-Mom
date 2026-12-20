@@ -75,3 +75,5 @@ func (s *Server) ownerCanRun(context.Context, string) bool { return true }
 func (s *Server) rememberCourseLabels(context.Context, []educoder.Course)                   {}
 func (s *Server) rememberHomeworkLabels(context.Context, string, []educoder.Homework)       {}
 func (s *Server) rememberResultLabels(context.Context, jobs.Request, json.RawMessage, bool) {}
+
+func (s *Server) chargeOutcome(context.Context, string, string, json.RawMessage) error { return nil }

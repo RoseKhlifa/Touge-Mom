@@ -82,7 +82,15 @@ type Config struct {
 	// JobFinished, when set, learns each answer job that ended in a way the
 	// student should hear about (NoticeFor), on a goroutine of its own. The
 	// desktop client shows it as a system notification.
-	JobFinished func(JobNotice)
+	JobFinished          func(JobNotice)
+	PaymentBaseURL       string
+	PaymentPID           string
+	PaymentKeyFile       string
+	PaymentNotifyURL     string
+	PaymentReturnURL     string
+	PaymentMultiplierBPS int64
+	PaymentMinimumFen    int64
+	PaymentCapFen        int64
 }
 
 func DefaultConfig() Config {
@@ -126,7 +134,19 @@ func LoadConfig() (Config, error) {
 	if err := loadPlatformConfig(&cfg); err != nil {
 		return Config{}, err
 	}
+	loadPaymentConfig(&cfg)
 	return cfg, nil
+}
+
+func loadPaymentConfig(cfg *Config) {
+	cfg.PaymentBaseURL = strings.TrimRight(strings.TrimSpace(os.Getenv("PAYMENT_BASE_URL")), "/")
+	cfg.PaymentPID = strings.TrimSpace(os.Getenv("PAYMENT_PID"))
+	cfg.PaymentKeyFile = strings.TrimSpace(os.Getenv("PAYMENT_KEY_FILE"))
+	cfg.PaymentNotifyURL = strings.TrimSpace(os.Getenv("PAYMENT_NOTIFY_URL"))
+	cfg.PaymentReturnURL = strings.TrimSpace(os.Getenv("PAYMENT_RETURN_URL"))
+	cfg.PaymentMultiplierBPS = 20000
+	cfg.PaymentMinimumFen = 10
+	cfg.PaymentCapFen = 300
 }
 
 type ClientFactory func(baseURL string) EducoderClient
@@ -145,7 +165,68 @@ type Server struct {
 	hostedCaches
 	settledProgress *settledProgressCache
 	autoRetry       autoRetryScheduler
+	billing         Billing
+	payment         PaymentGateway
 }
+
+// Billing is implemented by the hosted platform store.
+type BillingOrder struct {
+	ID         string     `json:"id"`
+	UserID     string     `json:"user_id"`
+	OutTradeNo string     `json:"out_trade_no"`
+	TradeNo    string     `json:"trade_no,omitempty"`
+	Method     string     `json:"method"`
+	AmountFen  int64      `json:"amount_fen"`
+	Status     string     `json:"status"`
+	CreatedAt  time.Time  `json:"created_at"`
+	PaidAt     *time.Time `json:"paid_at,omitempty"`
+}
+
+type BillingEntry struct {
+	ID              int64     `json:"id"`
+	UserID          string    `json:"user_id"`
+	Kind            string    `json:"kind"`
+	AmountFen       int64     `json:"amount_fen"`
+	BalanceAfterFen int64     `json:"balance_after_fen"`
+	RefType         string    `json:"ref_type"`
+	RefID           string    `json:"ref_id"`
+	Note            string    `json:"note,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+type PaymentCreateRequest struct {
+	Type, OutTradeNo, NotifyURL, ReturnURL, Name, Param, ClientIP, Device string
+	MoneyFen                                                              int64
+}
+type PaymentCreateResult struct{ TradeNo, PayURL, QRCode, Scheme string }
+type PaymentNotification struct {
+	PID, TradeNo, OutTradeNo, Type, Name, Status, Param string
+	MoneyFen                                            int64
+}
+type PaymentOrderStatus struct {
+	TradeNo, OutTradeNo, Type, Param string
+	MoneyFen                         int64
+	Paid                             bool
+}
+
+type Billing interface {
+	Balance(context.Context, string) (int64, error)
+	CanStart(context.Context, string) (bool, int64, error)
+	CreateTopUp(context.Context, string, string, int64, string) (BillingOrder, error)
+	FailTopUp(context.Context, string) error
+	CreditTopUp(context.Context, string, int64, string) error
+	ChargeLevel(context.Context, string, string, string, int64, string) (bool, error)
+	Ledger(context.Context, string, int) ([]BillingEntry, error)
+}
+
+type PaymentGateway interface {
+	CreateOrder(context.Context, PaymentCreateRequest) (PaymentCreateResult, error)
+	VerifyNotification(url.Values) (PaymentNotification, error)
+	QueryOrder(context.Context, string, string) (PaymentOrderStatus, error)
+}
+
+func (s *Server) AttachBilling(b Billing)        { s.billing = b }
+func (s *Server) AttachPayment(p PaymentGateway) { s.payment = p }
 
 func NewServer(config Config) *Server {
 	return NewServerWithFactory(config, func(baseURL string) EducoderClient { return educoder.New(baseURL) })

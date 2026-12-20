@@ -41,6 +41,7 @@ type BatchLevel struct {
 	ModelCalls    int    `json:"model_calls"`
 	MaxModelCalls int    `json:"max_model_calls"`
 	ReasonCode    string `json:"reason_code,omitempty"`
+	CostMicroUSD  int64  `json:"cost_micro_usd,omitempty"`
 }
 
 type BatchResult struct {
@@ -379,6 +380,7 @@ func (s *Service) RunHomework(ctx context.Context, client *educoder.Client, req 
 			out.Levels[i].ModelCalls = single.ModelCalls
 			out.Levels[i].Score = single.Score
 			out.Levels[i].MaxScore = single.MaxScore
+			out.Levels[i].CostMicroUSD = single.CostMicroUSD
 		}
 		if errors.Is(runErr, educoder.ErrOptionalTask) || (single != nil && single.Status == "skipped_optional") {
 			omitBatchLevel(out, i)

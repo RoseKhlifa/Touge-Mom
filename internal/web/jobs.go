@@ -534,6 +534,17 @@ func (s *Server) handleJobs(w http.ResponseWriter, r *http.Request, requestID st
 			s.writeError(w, requestID, http.StatusBadRequest, "INVALID_REQUEST", "任务参数无效")
 			return
 		}
+		if s.billing != nil {
+			allowed, balance, err := s.billing.CanStart(r.Context(), session.Principal.Owner())
+			if err != nil {
+				s.writeError(w, requestID, http.StatusServiceUnavailable, "BILLING_UNAVAILABLE", "余额服务暂时不可用，请稍后再试")
+				return
+			}
+			if !allowed {
+				s.writeError(w, requestID, http.StatusPaymentRequired, "BALANCE_REQUIRED", fmt.Sprintf("当前余额为 %.2f 元，请先充值后再开始新任务", float64(-balance)/100))
+				return
+			}
+		}
 		if jobsRequireModel && !s.jobs.ModelConfigured() && req.Scope != "exercise" {
 			s.writeError(w, requestID, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "服务暂时不可用，管理员正在处理，请稍后再试")
 			return

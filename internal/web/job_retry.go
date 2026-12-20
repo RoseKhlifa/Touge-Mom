@@ -127,6 +127,14 @@ func (s *Server) submitSessionJob(ctx context.Context, session Session, req jobs
 				}
 				report(event)
 			})
+			if chargeErr := s.chargeOutcome(ctx, owner, request.IdempotencyKey, out.Result); chargeErr != nil {
+				out.Status = jobs.Failed
+				out.ErrorCode = "BILLING_CHARGE_FAILED"
+				out.Message = "任务完成，但余额记录失败，请联系管理员"
+				if err == nil {
+					err = chargeErr
+				}
+			}
 			out = s.planAutoRetry(ctx, request, out, err)
 			s.rememberResultLabels(ctx, request, out.Result, false)
 			return out, err
